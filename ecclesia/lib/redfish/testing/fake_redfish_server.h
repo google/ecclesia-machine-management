@@ -23,7 +23,6 @@
 
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
@@ -71,18 +70,15 @@ class FakeRedfishServer {
  public:
   FakeRedfishServer(absl::string_view mockup_shar,
                     absl::string_view mockup_uds_path, int port);
+  // Creates the mockup socket in a new temporary directory, which the server
+  // removes when it's destroyed.
   FakeRedfishServer(absl::string_view mockup_shar, int port)
-      : FakeRedfishServer(
-            mockup_shar,
-            absl::StrCat(GetTestTempUdsDirectory(), "/mockup.socket"), port) {}
+      : FakeRedfishServer(mockup_shar, port, std::make_unique<SocketDir>()) {}
   FakeRedfishServer(absl::string_view mockup_shar,
                     absl::string_view mockup_uds_path)
       : FakeRedfishServer(mockup_shar, mockup_uds_path, kDefaultPort) {}
   explicit FakeRedfishServer(absl::string_view mockup_shar)
-      : FakeRedfishServer(
-            mockup_shar,
-            absl::StrCat(GetTestTempUdsDirectory(), "/mockup.socket"),
-            kDefaultPort) {}
+      : FakeRedfishServer(mockup_shar, kDefaultPort) {}
   ~FakeRedfishServer();
 
   using HandlerFunc = std::function<void(
@@ -139,6 +135,12 @@ class FakeRedfishServer {
     int port;
   };
   Config GetConfig() const;
+  // Returns the socket directory the server created and removes when it's
+  // destroyed, or an empty string if it was given a socket path.
+  absl::string_view socket_dir() const {
+    if (socket_dir_ == nullptr) return "";
+    return socket_dir_->path();
+  }
   // Because FakeRedfishServer does not fully support $expand currently, we
   // emulate an expanded response for this test.
   struct ExpandQuery {
@@ -159,6 +161,26 @@ class FakeRedfishServer {
                                  bool top_skip_enable = true);
 
  private:
+  // A new temporary directory for the mockup socket, which it removes along
+  // with the socket when it's destroyed.
+  class SocketDir {
+   public:
+    SocketDir() : path_(GetTestTempUdsDirectory()) {}
+    SocketDir(const SocketDir&) = delete;
+    SocketDir& operator=(const SocketDir&) = delete;
+    ~SocketDir();
+
+    const std::string& path() const { return path_; }
+    std::string SocketPath() const;
+
+   private:
+    std::string path_;
+  };
+
+  // Serves the mockup on a socket in `socket_dir`.
+  FakeRedfishServer(absl::string_view mockup_shar, int port,
+                    std::unique_ptr<SocketDir> socket_dir);
+
   // Store of all patches
   absl::Mutex patch_lock_;
   absl::flat_hash_map<std::string, HandlerFunc> http_get_handlers_
@@ -189,6 +211,9 @@ class FakeRedfishServer {
       ABSL_LOCKS_EXCLUDED(patch_lock_);
   // The connection configuration of this mockup.
   std::string proxy_uds_path_;
+  // The socket directory this server created, if any. Declared before
+  // `mockup_server_` so it's removed after the mockup process has exited.
+  std::unique_ptr<SocketDir> socket_dir_;
   // The proxy server.
   std::unique_ptr<::tensorflow::serving::net_http::HTTPServerInterface>
       proxy_server_;

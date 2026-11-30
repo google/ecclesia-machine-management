@@ -16,6 +16,9 @@
 
 #include "ecclesia/lib/redfish/testing/fake_redfish_server.h"
 
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -51,6 +54,9 @@ namespace ecclesia {
 namespace {
 
 constexpr int kNumThreads = 5;
+
+// Name of the mockup socket in a directory the server creates.
+constexpr absl::string_view kMockupSocketName = "mockup.socket";
 
 // Create HTTP Transport
 std::unique_ptr<RedfishTransport> MakeHttpRedfishTransport(
@@ -245,6 +251,26 @@ std::unique_ptr<RedfishInterface> FakeRedfishServer::RedfishClientInterface(
 
 std::unique_ptr<RedfishTransport> FakeRedfishServer::RedfishClientTransport() {
   return MakeHttpRedfishTransport(proxy_server_.get());
+}
+
+FakeRedfishServer::SocketDir::~SocketDir() {
+  std::string socket_path = SocketPath();
+  if (unlink(socket_path.c_str()) != 0 && errno != ENOENT) {
+    PLOG(WARNING) << "unable to remove " << socket_path;
+  }
+  if (rmdir(path_.c_str()) != 0) {
+    PLOG(WARNING) << "unable to remove " << path_;
+  }
+}
+
+std::string FakeRedfishServer::SocketDir::SocketPath() const {
+  return absl::StrCat(path_, "/", kMockupSocketName);
+}
+
+FakeRedfishServer::FakeRedfishServer(absl::string_view mockup_shar, int port,
+                                     std::unique_ptr<SocketDir> socket_dir)
+    : FakeRedfishServer(mockup_shar, socket_dir->SocketPath(), port) {
+  socket_dir_ = std::move(socket_dir);
 }
 
 FakeRedfishServer::FakeRedfishServer(absl::string_view mockup_shar,

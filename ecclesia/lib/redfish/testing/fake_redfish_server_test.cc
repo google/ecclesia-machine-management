@@ -16,12 +16,15 @@
 
 #include "ecclesia/lib/redfish/testing/fake_redfish_server.h"
 
+#include <unistd.h>
+
 #include <memory>
 #include <string>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ecclesia/lib/redfish/interface.h"
 #include "ecclesia/lib/redfish/property_definitions.h"
@@ -32,6 +35,19 @@ namespace ecclesia {
 namespace {
 
 using ::testing::Eq;
+using ::testing::IsEmpty;
+using ::testing::Not;
+
+TEST(PatchableMockupServer, RemovesTheSocketDirectoryItCreated) {
+  std::string dir;
+  {
+    FakeRedfishServer server("indus_hmb_cn/mockup.shar");
+    dir = std::string(server.socket_dir());
+    ASSERT_THAT(dir, Not(IsEmpty()));
+    ASSERT_EQ(access(dir.c_str(), F_OK), 0) << dir << " doesn't exist";
+  }
+  EXPECT_NE(access(dir.c_str(), F_OK), 0) << dir << " still exists";
+}
 
 TEST(PatchableMockupServer, CanProxy) {
   FakeRedfishServer server("indus_hmb_cn/mockup.shar");

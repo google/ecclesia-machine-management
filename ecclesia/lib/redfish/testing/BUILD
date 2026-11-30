@@ -114,6 +114,7 @@ cc_test(
         "//ecclesia/lib/redfish:property_definitions",
         "//ecclesia/lib/redfish/transport:interface",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googletest//:gtest_main",
         "@com_json//:json",
