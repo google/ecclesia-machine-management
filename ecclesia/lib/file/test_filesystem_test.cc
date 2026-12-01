@@ -16,10 +16,12 @@
 
 #include "ecclesia/lib/file/test_filesystem.h"
 
+#include <errno.h>  // IWYU pragma: keep
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,6 +30,7 @@
 #include "gtest/gtest.h"
 #include "absl/cleanup/cleanup.h"
 #include "ecclesia/lib/file/path.h"
+#include "ecclesia/lib/testing/status.h"
 
 namespace ecclesia {
 namespace {
@@ -51,6 +54,49 @@ std::optional<std::string> PathLinkTarget(const std::string& path) {
     return std::nullopt;
   }
   return std::string(buffer, rc);
+}
+
+TEST(FindTestDataDependencyPath, MatchesGetTestDataDependencyPath) {
+  EXPECT_THAT(FindTestDataDependencyPath("lib/file/test_filesystem.h"),
+              IsOkAndHolds(
+                  GetTestDataDependencyPath("lib/file/test_filesystem.h")));
+}
+
+TEST(FindTestDataDependencyPath, ReturnsNotFoundWithoutRunfiles) {
+  const char* srcdir_env = std::getenv("TEST_SRCDIR");
+  ASSERT_NE(srcdir_env, nullptr);
+  const std::string srcdir = srcdir_env;
+  absl::Cleanup restore_srcdir = [&srcdir] {
+    setenv("TEST_SRCDIR", srcdir.c_str(), /*overwrite=*/1);
+  };
+  ASSERT_EQ(unsetenv("TEST_SRCDIR"), 0);
+#if defined(__GLIBC__)
+  // Make the lookup of the binary's own .runfiles directory fail too.
+  char* const invocation_name = program_invocation_name;
+  absl::Cleanup restore_invocation_name = [invocation_name] {
+    program_invocation_name = invocation_name;
+  };
+  char missing_binary[] = "/nonexistent/binary";
+  program_invocation_name = missing_binary;
+#endif
+
+  EXPECT_THAT(FindTestDataDependencyPath("lib/file/test_filesystem.h"),
+              IsStatusNotFound());
+}
+
+TEST(GetTestDataDependencyPath, DiesWithoutRunfiles) {
+  // The setup runs inside the death statement, so it only affects the child.
+  EXPECT_DEATH(
+      {
+        unsetenv("TEST_SRCDIR");
+#if defined(__GLIBC__)
+        // Make the lookup of the binary's own .runfiles directory fail too.
+        char missing_binary[] = "/nonexistent/binary";
+        program_invocation_name = missing_binary;
+#endif
+        GetTestDataDependencyPath("lib/file/test_filesystem.h");
+      },
+      "TEST_SRCDIR environment variable was not defined");
 }
 
 TEST(TestFilesystem, RootDoesNotExist) {

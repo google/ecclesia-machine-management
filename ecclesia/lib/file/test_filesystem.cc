@@ -32,6 +32,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -114,6 +115,12 @@ void RemoveDirectoryTree(const std::string& path) {
 }  // namespace
 
 std::string GetTestDataDependencyPath(absl::string_view path) {
+  absl::StatusOr<std::string> data_path = FindTestDataDependencyPath(path);
+  if (!data_path.ok()) LOG(FATAL) << data_path.status().message();
+  return *std::move(data_path);
+}
+
+absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path) {
   char* srcdir = std::getenv("TEST_SRCDIR");
   if (srcdir) {
     return JoinFilePaths(srcdir, kEcclesiaRoot, path);
@@ -130,10 +137,12 @@ std::string GetTestDataDependencyPath(absl::string_view path) {
       return JoinFilePaths(runfiles_srcdir, kEcclesiaRoot, path);
     }
   }
-  LOG(FATAL) << "TEST_SRCDIR environment variable was not defined, and "
-                ".runfiles directory was not found.";
+  return absl::NotFoundError(
+      "TEST_SRCDIR environment variable was not defined, and .runfiles "
+      "directory was not found.");
 #else
-  LOG(FATAL) << "TEST_SRCDIR environment variable was not defined";
+  return absl::NotFoundError(
+      "TEST_SRCDIR environment variable was not defined");
 #endif
 }
 

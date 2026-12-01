@@ -241,6 +241,7 @@ cc_library(
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
     ],
 )
@@ -252,6 +253,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":test_filesystem_internal",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings:string_view",
     ],
 )
@@ -262,6 +264,7 @@ cc_test(
     deps = [
         ":path",
         ":test_filesystem",
+        "//ecclesia/lib/testing:status",
         "@com_google_absl//absl/cleanup",
         "@com_google_googletest//:gtest_main",
     ],

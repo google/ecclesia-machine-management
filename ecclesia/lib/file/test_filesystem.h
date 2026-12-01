@@ -24,6 +24,7 @@
 #include <optional>
 #include <string>
 
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
 namespace ecclesia {
@@ -33,6 +34,10 @@ namespace ecclesia {
 // header was used as a data dependency then the path to pass into the function
 // would be "lib/file/test_filesystem.h".
 std::string GetTestDataDependencyPath(absl::string_view path);
+
+// Like GetTestDataDependencyPath, but returns a NotFoundError instead of
+// crashing when the binary has no runfiles. Doesn't check that the path exists.
+absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path);
 
 // Find a path in the test temporary directory. Also provided as a 0-arg version
 // that simply returns the test temporary directory itself.
