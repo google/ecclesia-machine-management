@@ -96,7 +96,7 @@ TEST(QueryTimeoutManagerTest, QueryTimeoutManagerHandlesMisuse) {
 TEST(QueryTimeoutManagerTest, QueryTimeoutManagerThreadSafetyTest) {
   static constexpr int kNumThreads = 5;
   absl::Mutex clock_mutex;
-  ecclesia::FakeClock ABSL_GUARDED_BY(clock_mutex) clock;
+  ecclesia::FakeClock /* ABSL_GUARDED_BY(clock_mutex) */ clock;
   absl::Duration timeout = absl::Seconds(10);
   QueryTimeoutManager query_timeout_manager(clock, timeout);
   ASSERT_THAT(query_timeout_manager.StartTiming(), IsOk());
