@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -2348,6 +2349,113 @@ TEST_F(HttpRedfishInterfaceTest, DeepCacheLogServiceCacheBlocklist) {
   // skipped by blocklist.
   ASSERT_NE(raw_cache, nullptr);
   EXPECT_THAT(raw_cache->GetGetCacheSize(), Eq(2));
+}
+
+// Holds a test RedfishInterface alongside a non-owning pointer to its
+// underlying TimeBasedCache. `raw_cache` is owned by `intf` and remains valid
+// only while `intf` is alive.
+struct CachedInterface {
+  std::unique_ptr<RedfishInterface> intf;
+  TimeBasedCache* raw_cache = nullptr;
+};
+
+// Constructs a RedfishInterface backed by a non-deep TimeBasedCache and
+// returns the interface together with a non-owning pointer to the cache.
+// `clock` must outlive the returned `CachedInterface`.
+CachedInterface MakeTimeBasedCachedInterface(const FakeRedfishServer& server,
+                                             const FakeClock& clock,
+                                             bool enable_blocklist) {
+  FakeRedfishServer::Config config = server.GetConfig();
+  HttpCredential creds;
+  auto curl_http_client =
+      std::make_unique<CurlHttpClient>(LibCurlProxy::CreateInstance(), creds);
+  std::unique_ptr<RedfishTransport> transport =
+      HttpRedfishTransport::MakeNetwork(
+          std::move(curl_http_client),
+          absl::StrFormat("%s:%d", config.hostname, config.port));
+  auto cache = std::make_unique<TimeBasedCache>(
+      transport.get(), &clock, absl::Minutes(1), std::nullopt,
+      /*deep_cache=*/false, enable_blocklist);
+  TimeBasedCache* raw_cache = cache.get();
+  std::unique_ptr<RedfishInterface> intf = NewHttpInterface(
+      std::move(transport), std::move(cache), RedfishInterface::kTrusted);
+  return {.intf = std::move(intf), .raw_cache = raw_cache};
+}
+
+// Registers a GET handler on `server` for `path` that increments `call_count`
+// and serves a distinct JSON entry on each request. `call_count` must outlive
+// all requests handled by `server`.
+void AddCountingGetHandler(FakeRedfishServer& server, absl::string_view path,
+                           int& call_count) {
+  server.AddHttpGetHandler(
+      std::string(path), [path_str = std::string(path),
+                          &call_count](ServerRequestInterface* request) {
+        ++call_count;
+        SetContentType(request, "application/json");
+        request->OverwriteResponseHeader("OData-Version", "4.0");
+        nlohmann::json entry;
+        entry["@odata.id"] = absl::StrCat(path_str, "/", call_count);
+        entry["Id"] = absl::StrCat(call_count);
+        request->WriteResponseString(entry.dump());
+        request->Reply();
+      });
+}
+
+TEST_F(HttpRedfishInterfaceTest, UncachedGetLogServiceCacheBlocklistEnabled) {
+  constexpr absl::string_view kLogEntriesPath =
+      "/redfish/v1/Managers/bmc/LogServices/Journal/Entries";
+  constexpr absl::string_view kSystemPath = "/redfish/v1/Systems/1";
+  int call_count = 0;
+  AddCountingGetHandler(*server_, kLogEntriesPath, call_count);
+  server_->AddHttpGetHandlerWithOwnedData(
+      std::string(kSystemPath),
+      R"json({"@odata.id": "/redfish/v1/Systems/1", "Id": "1"})json");
+
+  CachedInterface cached =
+      MakeTimeBasedCachedInterface(*server_, clock_, /*enable_blocklist=*/true);
+  const std::size_t initial_cache_size = cached.raw_cache->GetGetCacheSize();
+
+  // Default Relevance::kRelevant on a blocklisted path must bypass get_cache_.
+  EXPECT_THAT(cached.intf->UncachedGetUri(kLogEntriesPath).status(), IsOk());
+  EXPECT_THAT(call_count, Eq(1));
+  EXPECT_THAT(cached.raw_cache->GetGetCacheSize(), Eq(initial_cache_size));
+
+  EXPECT_THAT(cached.intf->UncachedGetUri(kLogEntriesPath).status(), IsOk());
+  EXPECT_THAT(call_count, Eq(2));
+  EXPECT_THAT(cached.raw_cache->GetGetCacheSize(), Eq(initial_cache_size));
+
+  // Non-blocklisted path with default Relevance::kRelevant is still inserted.
+  EXPECT_THAT(cached.intf->UncachedGetUri(kSystemPath).status(), IsOk());
+  EXPECT_THAT(cached.raw_cache->GetGetCacheSize(), Eq(initial_cache_size + 1));
+}
+
+TEST_F(HttpRedfishInterfaceTest, UncachedGetLogServiceCacheBlocklistDisabled) {
+  constexpr absl::string_view kLogEntriesPath =
+      "/redfish/v1/Managers/bmc/LogServices/Journal/Entries";
+  int call_count = 0;
+  AddCountingGetHandler(*server_, kLogEntriesPath, call_count);
+
+  CachedInterface cached = MakeTimeBasedCachedInterface(
+      *server_, clock_, /*enable_blocklist=*/false);
+  const std::size_t initial_cache_size = cached.raw_cache->GetGetCacheSize();
+
+  // Explicit Relevance::kNotRelevant bypasses get_cache_ even without
+  // blocklist.
+  EXPECT_THAT(
+      cached.intf
+          ->UncachedGetUri(
+              kLogEntriesPath,
+              {.relevance =
+                   RedfishCachedGetterInterface::Relevance::kNotRelevant})
+          .status(),
+      IsOk());
+  EXPECT_THAT(call_count, Eq(1));
+  EXPECT_THAT(cached.raw_cache->GetGetCacheSize(), Eq(initial_cache_size));
+
+  // Default Relevance::kRelevant inserts into get_cache_ when blocklist is off.
+  EXPECT_THAT(cached.intf->UncachedGetUri(kLogEntriesPath).status(), IsOk());
+  EXPECT_THAT(call_count, Eq(2));
+  EXPECT_THAT(cached.raw_cache->GetGetCacheSize(), Eq(initial_cache_size + 1));
 }
 
 }  // namespace

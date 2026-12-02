@@ -182,8 +182,10 @@ RedfishCachedGetterInterface::OperationResult
 TimeBasedCache::UncachedGetInternal(
     absl::string_view path, RedfishCachedGetterInterface::Relevance relevance,
     std::optional<ecclesia::QueryTimeoutManager*> timeout_mgr) {
-  // Bypass cache node retrieval if caller has indicated cache irrelevance.
-  if (relevance == RedfishCachedGetterInterface::Relevance::kNotRelevant) {
+  // Bypass cache node retrieval if caller has indicated cache irrelevance or
+  // if the path is blocklisted from caching.
+  if (relevance == RedfishCachedGetterInterface::Relevance::kNotRelevant ||
+      (enable_blocklist_ && IsPathBlocklisted(path))) {
     return {.result = timeout_mgr.has_value()
                           ? transport_->Get(
                                 path, (*timeout_mgr)->GetRemainingTimeout())
