@@ -112,6 +112,7 @@ enum class ResourceEntity : int {
   kGoogleAuthorizationPrivilegeRegistry,
   kGoogleBareMetalInstance,
   kGoogleBmcNfMetrics,
+  kGoogleBmcRegisteredRoutes,
   kGoogleBmcSocketMetrics,
   kGoogleBootNumber,
   kGoogleBootTime,
