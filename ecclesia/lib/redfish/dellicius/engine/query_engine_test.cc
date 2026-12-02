@@ -290,7 +290,7 @@ TEST(QueryEngineTest, QueryEngineDevpathConfiguration) {
 }
 
 TEST(QueryEngineTest, QueryEngineRedfishIntfAccessor) {
-  std::string sensor_out_path = GetTestDataDependencyPath(
+  [[maybe_unused]] std::string sensor_out_path = GetTestDataDependencyPath(
       JoinFilePaths(kQuerySamplesLocation, "query_out/sensor_out.textproto"));
 
   ECCLESIA_ASSIGN_OR_FAIL(
@@ -307,7 +307,7 @@ TEST(QueryEngineTest, QueryEngineRedfishIntfAccessor) {
 }
 
 TEST(QueryEngineTest, ExecuteOnRedfishIntface) {
-  std::string sensor_out_path = GetTestDataDependencyPath(
+  [[maybe_unused]] std::string sensor_out_path = GetTestDataDependencyPath(
       JoinFilePaths(kQuerySamplesLocation, "query_out/sensor_out.textproto"));
 
   ECCLESIA_ASSIGN_OR_FAIL(
