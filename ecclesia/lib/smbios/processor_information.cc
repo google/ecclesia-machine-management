@@ -16,6 +16,7 @@
 
 #include "ecclesia/lib/smbios/processor_information.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -45,11 +46,13 @@ CpuSignature ProcessorInformation::GetSignaturex86() const {
   auto view = this->GetMessageView();
   signature.vendor = this->GetString(view.manufacturer_snum().Read());
   signature.type = view.processor_id_x86().processor_type().Read();
-  // From Intel's instruction set reference for CPUID
-  signature.family = (view.processor_id_x86().family_id_ext().Read() << 4) +
-                     view.processor_id_x86().family_id().Read();
-  signature.model = (view.processor_id_x86().model_ext().Read() << 4) +
-                    view.processor_id_x86().model().Read();
+  // Per CPUID leaf 1 EAX encoding.
+  int family_id = view.processor_id_x86().family_id().Read();
+  int family_id_ext = view.processor_id_x86().family_id_ext().Read();
+  int model = view.processor_id_x86().model().Read();
+  int model_ext = view.processor_id_x86().model_ext().Read();
+  signature.family = family_id + family_id_ext;
+  signature.model = (model_ext << 4) + model;
   signature.stepping = view.processor_id_x86().stepping_id().Read();
 
   return signature;

@@ -59,3 +59,14 @@ cc_library(
         "@com_google_emboss//runtime/cpp:cpp_utils",
     ],
 )
+
+cc_test(
+    name = "processor_information_test",
+    size = "small",
+    srcs = ["processor_information_test.cc"],
+    deps = [
+        ":reader",
+        "@com_google_absl//absl/strings:string_view",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
