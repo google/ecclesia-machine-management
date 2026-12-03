@@ -94,11 +94,17 @@ void RedfishObjectHostFilter::UpdateUriHostDomainMap(Sysmodel& sysmodel) {
     }
     if (std::unique_ptr<RedfishIterable> compsys_itr =
             (*chassis_obj)[kRfPropertyLinks][kRfPropertyComputerSystems]
-                .AsIterable();
+                .AsIterable(RedfishVariant::IterableMode::kDisableAutoResolve);
         compsys_itr != nullptr) {
       if (compsys_itr->Size() == 1) {
-        std::unique_ptr<RedfishObject> system_obj =
-            (*compsys_itr)[0].AsObject();
+        RedfishVariant system_variant = (*compsys_itr)[0];
+        std::unique_ptr<RedfishObject> system_obj = system_variant.AsObject();
+        if (system_obj == nullptr) {
+          LOG(WARNING) << "Invalid computer system link for chassis: "
+                       << *chassis_uri_string
+                       << ", status: " << system_variant.status();
+          return RedfishIterReturnValue::kContinue;
+        }
         std::optional<std::string> system_uri_string =
             system_obj->GetUriString();
         if (system_uri_string.has_value() &&

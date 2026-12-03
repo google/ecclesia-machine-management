@@ -414,5 +414,79 @@ TEST_F(RedfishMultiHostFilterTest, UpdateUriHostDomainMapTest) {
   os_domain = host_filter->GetHostDomainForObj(*obj);
   EXPECT_THAT(os_domain, IsOkAndHolds("host-compute-node-1"));
 }
+
+TEST_F(RedfishMultiHostFilterTest,
+       MapsChassisWithoutResolvingComputerSystemLink) {
+  static constexpr absl::string_view kExpandedSystemsJson = R"json({
+    "@odata.id": "/redfish/v1/Systems",
+    "@odata.type": "#ComputerSystemCollection.ComputerSystemCollection",
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Systems/system_multi1",
+        "Name": "system1"
+      }
+    ],
+    "Members@odata.count": 1,
+    "Name": "Computer System Collection"
+  })json";
+  multi_host_server_->AddHttpGetHandlerWithData("/redfish/v1/Systems",
+                                                kExpandedSystemsJson);
+  // Make direct GET on the linked ComputerSystem fail to verify chassis_func
+  // reads the inline @odata.id link without issuing a redundant GET.
+  multi_host_server_->AddHttpGetHandlerWithData(
+      "/redfish/v1/Systems/system_multi1", absl::string_view(""));
+
+  RedfishObjectHostFilter rebuilt_filter(
+      {{"system1", "host-compute-node-1"}, {"system2", "host-compute-node-2"}},
+      sysmodel_);
+
+  EXPECT_THAT(rebuilt_filter.GetHostDomainFromUri("/redfish/v1/Chassis/multi2"),
+              IsOkAndHolds("host-compute-node-1"));
+}
+
+TEST_F(RedfishMultiHostFilterTest,
+       SkipsChassisWithMalformedComputerSystemLink) {
+  static constexpr absl::string_view kChassisCollectionJson = R"json({
+    "@odata.id": "/redfish/v1/Chassis",
+    "@odata.type": "#ChassisCollection.ChassisCollection",
+    "Members": [
+      {
+        "@odata.id": "/redfish/v1/Chassis/malformed_system_chassis"
+      },
+      {
+        "@odata.id": "/redfish/v1/Chassis/multi2"
+      }
+    ],
+    "Members@odata.count": 2,
+    "Name": "Chassis Collection"
+  })json";
+  static constexpr absl::string_view kMalformedSystemChassisJson = R"json({
+    "@odata.id": "/redfish/v1/Chassis/malformed_system_chassis",
+    "@odata.type": "#Chassis.v1_14_0.Chassis",
+    "ChassisType": "RackMount",
+    "Id": "malformed_system_chassis",
+    "Links": {
+      "ComputerSystems": [
+        null
+      ]
+    },
+    "Name": "malformed_system_chassis"
+  })json";
+  multi_host_server_->AddHttpGetHandlerWithData("/redfish/v1/Chassis",
+                                                kChassisCollectionJson);
+  multi_host_server_->AddHttpGetHandlerWithData(
+      "/redfish/v1/Chassis/malformed_system_chassis",
+      kMalformedSystemChassisJson);
+
+  RedfishObjectHostFilter rebuilt_filter(
+      {{"system1", "host-compute-node-1"}, {"system2", "host-compute-node-2"}},
+      sysmodel_);
+
+  EXPECT_THAT(rebuilt_filter.GetHostDomainFromUri(
+                  "/redfish/v1/Chassis/malformed_system_chassis"),
+              IsStatusNotFound());
+  EXPECT_THAT(rebuilt_filter.GetHostDomainFromUri("/redfish/v1/Chassis/multi2"),
+              IsOkAndHolds("host-compute-node-1"));
+}
 }  // namespace
 }  // namespace ecclesia
