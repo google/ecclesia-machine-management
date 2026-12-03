@@ -53,6 +53,9 @@ cc_library(
     name = "fake_redfish_server_internal",
     srcs = ["fake_redfish_server.cc"],
     hdrs = ["fake_redfish_server.h"],
+    visibility = [
+        "//ecclesia/lib/redfish/dellicius/engine:__pkg__",
+    ],
     deps = [
         "//ecclesia/lib/file:test_filesystem_internal",
         "//ecclesia/lib/http:client",

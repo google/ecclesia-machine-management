@@ -243,6 +243,34 @@ cc_library(
     ],
 )
 
+# :fake_query_engine without testonly, approved for a select few users.
+cc_library(
+    name = "fake_query_engine_internal",
+    hdrs = ["fake_query_engine.h"],
+    deps = [
+        ":query_engine_cc",
+        "//ecclesia/lib/redfish:interface",
+        "//ecclesia/lib/redfish/dellicius/engine/internal:passkey",
+        "//ecclesia/lib/redfish/dellicius/query:query_result_cc_proto",
+        "//ecclesia/lib/redfish/dellicius/utils:id_assigner",
+        "//ecclesia/lib/redfish/redpath/definitions/query_engine:query_engine_features",
+        "//ecclesia/lib/redfish/redpath/definitions/query_engine:query_spec",
+        "//ecclesia/lib/redfish/redpath/definitions/query_result",
+        "//ecclesia/lib/redfish/redpath/definitions/query_router:query_router_spec_cc_proto",
+        "//ecclesia/lib/redfish/testing:fake_redfish_server_internal",
+        "//ecclesia/lib/redfish/transport:cache",
+        "//ecclesia/lib/redfish/transport:interface",
+        "//ecclesia/lib/status:macros",
+        "@com_google_absl//absl/memory",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/time",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
 proto_library(
     name = "query_rules_proto",
     srcs = ["query_rules.proto"],
