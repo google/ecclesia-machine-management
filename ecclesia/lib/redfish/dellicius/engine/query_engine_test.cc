@@ -519,6 +519,15 @@ TEST(QueryEngineTest, QueryEngineWithCacheConfiguration) {
 class QueryEngineGrpcTestRunner : public ::testing::Test {
  protected:
   QueryEngineGrpcTestRunner() = default;
+  void TearDown() override {
+    if (!notification_.HasBeenNotified()) {
+      notification_.Notify();
+    }
+    if (!cancel_notification_.HasBeenNotified()) {
+      cancel_notification_.Notify();
+    }
+    server_.reset();
+  }
   void SetTestParams(absl::string_view mockup) {
     int port = ecclesia::FindUnusedPortOrDie();
     server_ = std::make_unique<ecclesia::GrpcDynamicMockupServer>(
@@ -532,10 +541,12 @@ class QueryEngineGrpcTestRunner : public ::testing::Test {
   }
 
   ecclesia::FakeClock clock_;
+  // Notifications must outlive `server_` because gRPC handlers capture them.
+  absl::Notification notification_;
+  absl::Notification cancel_notification_;
   std::unique_ptr<ecclesia::GrpcDynamicMockupServer> server_;
   std::unique_ptr<RedfishInterface> intf_;
   absl::Duration cache_duration_ = absl::Seconds(1);
-  absl::Notification notification_;
   std::unique_ptr<RedfishTransport> transport_;
 };
 
@@ -2102,21 +2113,20 @@ TEST_F(QueryEngineGrpcTestRunner,
                                    .clock = &clock_}));
 
   QueryEngineFeatures features = StandardQueryEngineFeatures();
-  std::string expected_str = R"json({
+  static constexpr absl::string_view kExpectedStr = R"json({
     "@odata.context": "/redfish/v1/$metadata#ServiceRoot.ServiceRoot",
     "@odata.id": "/redfish/v1",
    })json";
-  absl::Notification notification;
   // Make service root request wait past the timeout.
-  server_->AddHttpGetHandler(
-      "/redfish/v1",
-      [&](grpc::ServerContext* context, const ::redfish::v1::Request* request,
-          ::redfish::v1::Response* response) {
-        response->set_json_str(std::string(expected_str));
-        response->set_code(200);
-        notification_.WaitForNotification();
-        return grpc::Status::OK;
-      });
+  server_->AddHttpGetHandler("/redfish/v1",
+                             [this](grpc::ServerContext* context,
+                                    const ::redfish::v1::Request* request,
+                                    ::redfish::v1::Response* response) {
+                               response->set_json_str(kExpectedStr);
+                               response->set_code(200);
+                               notification_.WaitForNotification();
+                               return grpc::Status::OK;
+                             });
   ASSERT_TRUE(query_spec.query_id_to_info.contains(sensor_query_id));
   query_spec.query_id_to_info[sensor_query_id].timeout = absl::Seconds(2);
   ECCLESIA_ASSIGN_OR_FAIL(
@@ -2200,11 +2210,11 @@ TEST_F(QueryEngineGrpcTestRunner, QueryEngineQueryCancellationTest) {
                           {.transport = std::move(transport_),
                            .features = std::move(features)}));
 
-  absl::Notification cancel_notification;
   server_->AddHttpGetHandler(
       "/redfish/v1/Chassis/chassis/Sensors/indus_fan2_rpm",
-      [&](grpc::ServerContext* context, const ::redfish::v1::Request* request,
-          ::redfish::v1::Response* response) {
+      [this](grpc::ServerContext* context,
+             const ::redfish::v1::Request* request,
+             ::redfish::v1::Response* response) {
         response->set_code(200);
 
         // Notifies the main thread to start query cancellation.
@@ -2212,7 +2222,7 @@ TEST_F(QueryEngineGrpcTestRunner, QueryEngineQueryCancellationTest) {
 
         // Waits for the query cancellation flag to be set in the query engine
         // and query planners.
-        cancel_notification.WaitForNotification();
+        cancel_notification_.WaitForNotification();
         return grpc::Status::OK;
       });
 
@@ -2224,7 +2234,7 @@ TEST_F(QueryEngineGrpcTestRunner, QueryEngineQueryCancellationTest) {
   });
 
   notification_.WaitForNotification();
-  query_engine->CancelQueryExecution(&cancel_notification);
+  query_engine->CancelQueryExecution(&cancel_notification_);
 
   // main thread waits on execution threads to finish before checking the
   // results.
@@ -2317,11 +2327,11 @@ TEST_F(QueryEngineGrpcTestRunner,
                           {.transport = std::move(transport_),
                            .features = std::move(features)}));
 
-  absl::Notification cancel_notification;
   server_->AddHttpGetHandler(
       "/redfish/v1/Chassis/chassis/Sensors/indus_fan0_rpm",
-      [&](grpc::ServerContext* context, const ::redfish::v1::Request* request,
-          ::redfish::v1::Response* response) {
+      [this](grpc::ServerContext* context,
+             const ::redfish::v1::Request* request,
+             ::redfish::v1::Response* response) {
         response->set_code(200);
         if (notification_.HasBeenNotified()) {
           return grpc::Status::OK;
@@ -2331,7 +2341,7 @@ TEST_F(QueryEngineGrpcTestRunner,
 
         // Waits for the query cancellation flag to be set in the query engine
         // and query planners.
-        cancel_notification.WaitForNotification();
+        cancel_notification_.WaitForNotification();
         return grpc::Status::OK;
       });
 
@@ -2351,9 +2361,9 @@ TEST_F(QueryEngineGrpcTestRunner,
 
   notification_.WaitForNotification();
   std::thread cancel_thread(
-      [&]() { query_engine->CancelQueryExecution(&cancel_notification); });
+      [&]() { query_engine->CancelQueryExecution(&cancel_notification_); });
   std::thread cancel_thread_2(
-      [&]() { query_engine->CancelQueryExecution(&cancel_notification); });
+      [&]() { query_engine->CancelQueryExecution(&cancel_notification_); });
 
   cancel_thread.join();
   cancel_thread_2.join();
@@ -2373,6 +2383,7 @@ TEST_F(QueryEngineGrpcTestRunner,
 }
 
 TEST(QueryEngineTest, QueryEngineLazyBuildTopologyEnabled) {
+  absl::Notification topology_built;
   FakeRedfishServer server(kIndusMockup);
   FakeClock clock{clock_time};
   FakeRedfishServer::Config config = server.GetConfig();
@@ -2389,7 +2400,6 @@ TEST(QueryEngineTest, QueryEngineLazyBuildTopologyEnabled) {
       QuerySpec::FromQueryContext({.query_files = kDelliciusQueries,
                                    .query_rules = kQueryRules,
                                    .clock = &clock}));
-  absl::Notification topology_built;
 
   // Add a handler to the fake server to notify when topology build starts.
   // We assume that fetching the service root is part of topology creation.
@@ -2430,6 +2440,7 @@ TEST(QueryEngineTest, QueryEngineLazyBuildTopologyEnabled) {
 }
 
 TEST(QueryEngineTest, QueryEngineLazyBuildTopologyDisabled) {
+  absl::Notification topology_built;
   FakeRedfishServer server(kIndusMockup);
   FakeClock clock{clock_time};
   FakeRedfishServer::Config config = server.GetConfig();
@@ -2446,7 +2457,6 @@ TEST(QueryEngineTest, QueryEngineLazyBuildTopologyDisabled) {
       QuerySpec::FromQueryContext({.query_files = kDelliciusQueries,
                                    .query_rules = kQueryRules,
                                    .clock = &clock}));
-  absl::Notification topology_built;
 
   // Add a handler to the fake server to notify when topology build starts.
   // We assume that fetching the service root is part of topology creation.
