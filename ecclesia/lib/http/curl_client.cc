@@ -16,9 +16,11 @@
 
 #include "ecclesia/lib/http/curl_client.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -283,11 +285,14 @@ absl::Status CurlHttpClient::PatchIncremental(
 
 class ResponseContext {
  public:
+  // `max_body_bytes` is the maximum response body size, or 0 for no limit.
   ResponseContext(LibCurl* libcurl, CURL* curl,
-                  HttpClient::IncrementalResponseHandler* handler)
+                  HttpClient::IncrementalResponseHandler* handler,
+                  uint64_t max_body_bytes)
       : libcurl_(libcurl),
         curl_(curl),
         handler_(handler),
+        max_body_bytes_(max_body_bytes),
         status_(absl::OkStatus()) {}
   HttpClient::HttpResponse& GetResponse() {
     if (!response_.has_value()) {
@@ -316,6 +321,14 @@ class ResponseContext {
   bool IsIncremental() const { return handler_ != nullptr; }
 
   absl::Status HandleBodyData(absl::string_view data) {
+    // libcurl also enforces CURLOPT_MAXFILESIZE_LARGE, but versions before
+    // 8.4.0 only check it against Content-Length, so count bytes here too.
+    if (max_body_bytes_ > 0 && data.size() > max_body_bytes_ - body_bytes_) {
+      status_ = absl::ResourceExhaustedError(absl::StrFormat(
+          "Response body exceeds the limit of %d bytes", max_body_bytes_));
+      return status_;
+    }
+    body_bytes_ += data.size();
     if (handler_ == nullptr) {
       // Appending absl::string directly is not supported by some toolchains
       response_body_.append(data.data(), data.size());
@@ -335,6 +348,8 @@ class ResponseContext {
   LibCurl* libcurl_;
   CURL* curl_;
   HttpClient::IncrementalResponseHandler* handler_;
+  const uint64_t max_body_bytes_;
+  uint64_t body_bytes_ = 0;
   absl::Status status_;
   std::optional<HttpClient::HttpResponse> response_;
   std::string response_body_;
@@ -413,7 +428,17 @@ absl::StatusOr<CurlHttpClient::HttpResponse> CurlHttpClient::HttpMethod(
   }
   libcurl_->curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers);
 
-  ResponseContext context(libcurl_.get(), curl, handler);
+  // Incremental requests pass the body to the handler without buffering it, so
+  // only buffered requests are limited.
+  const uint64_t max_body_bytes =
+      handler == nullptr ? config_.max_response_bytes : 0;
+  if (max_body_bytes > 0) {
+    libcurl_->curl_easy_setopt(
+        curl, CURLOPT_MAXFILESIZE_LARGE,
+        static_cast<curl_off_t>(std::min<uint64_t>(
+            max_body_bytes, std::numeric_limits<curl_off_t>::max())));
+  }
+  ResponseContext context(libcurl_.get(), curl, handler, max_body_bytes);
 
   libcurl_->curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, BodyCallback);
   libcurl_->curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
@@ -437,6 +462,11 @@ absl::StatusOr<CurlHttpClient::HttpResponse> CurlHttpClient::HttpMethod(
   }
   if (code == CURLE_OPERATION_TIMEDOUT) {
     return absl::UnavailableError("Operation timed out");
+  }
+  if (code == CURLE_FILESIZE_EXCEEDED) {
+    return absl::ResourceExhaustedError(
+        absl::StrFormat("Response body exceeds the limit of %d bytes",
+                        config_.max_response_bytes));
   }
   if (code != CURLE_OK) {
     return absl::InternalError(

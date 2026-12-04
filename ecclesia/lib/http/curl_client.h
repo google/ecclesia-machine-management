@@ -218,6 +218,14 @@ class CurlHttpClient : public HttpClient {
     uint64_t low_speed_limit = 0;  // disabled by default.
     // CURLOPT_LOW_SPEED_TIME in seconds
     uint64_t low_speed_time = 0;  // disabled by default.
+    // CURLOPT_MAXFILESIZE_LARGE. Maximum response body size in bytes for
+    // buffered requests (Get, Post, Delete, Patch, Put). Requests whose
+    // response body is larger fail with ResourceExhausted. Incremental requests
+    // are not limited, because they pass the body to the handler instead of
+    // buffering it. 0 means no limit. Callers on memory-constrained systems, or
+    // talking to servers they don't trust, should set a limit. Response headers
+    // are not counted; see libcurl's own limit on total response header size.
+    uint64_t max_response_bytes = 0;
   };
 
   CurlHttpClient(std::unique_ptr<LibCurl> libcurl,

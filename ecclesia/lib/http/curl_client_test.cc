@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "curl/curl.h"
+#include "curl/system.h"
 #include "ecclesia/lib/file/test_filesystem.h"
 #include "ecclesia/lib/http/client.h"
 #include "ecclesia/lib/http/cred.pb.h"
@@ -51,6 +53,7 @@ using testing::Field;
 using testing::Gt;
 using testing::IsEmpty;
 using testing::Not;
+using testing::Optional;
 using testing::Return;
 
 HttpCredential GetSimpleCredential() {
@@ -869,6 +872,166 @@ TEST_F(CurlHttpClientTest, SendsConfiguredBasicAuthHeader) {
   ASSERT_TRUE(result.ok()) << result.status().message();
   EXPECT_THAT(result->code, Eq(200));
   EXPECT_THAT(observed_authorization, Eq("Basic dXNlcjpwYXNzd29yZA=="));
+}
+
+// Ignores CURLOPT_MAXFILESIZE_LARGE, like libcurl versions before 8.4.0 do for
+// responses without a Content-Length, so only CurlHttpClient's own body size
+// check applies.
+class LibCurlProxyWithoutMaxFileSize : public LibCurlProxy {
+ public:
+  using LibCurlProxy::curl_easy_setopt;
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            curl_off_t param) override {
+    if (option == CURLOPT_MAXFILESIZE_LARGE) {
+      return CURLE_OK;
+    }
+    return LibCurlProxy::curl_easy_setopt(curl, option, param);
+  }
+};
+
+constexpr size_t kLargeBodySize = 64 * 1024;
+
+class CurlHttpClientMaxResponseBytesTest : public CurlHttpClientTest {
+ protected:
+  CurlHttpClientMaxResponseBytesTest() {
+    server_.AddHttpGetHandler(
+        "/redfish/v1/large",
+        [](::tensorflow::serving::net_http::ServerRequestInterface* req) {
+          req->WriteResponseString(std::string(kLargeBodySize, 'x'));
+          req->Reply();
+        });
+  }
+
+  std::unique_ptr<HttpClient::HttpRequest> LargeRequest() const {
+    auto req = std::make_unique<HttpClient::HttpRequest>();
+    req->uri = absl::StrFormat("%s/redfish/v1/large", endpoint_);
+    return req;
+  }
+
+  static CurlHttpClient::Config ConfigWithLimit(uint64_t max_response_bytes) {
+    CurlHttpClient::Config config;
+    config.max_response_bytes = max_response_bytes;
+    return config;
+  }
+};
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, NoLimitByDefault) {
+  absl::StatusOr<HttpClient::HttpResponse> result =
+      curl_http_client_.Get(LargeRequest());
+  ASSERT_TRUE(result.ok()) << result.status().message();
+  EXPECT_THAT(result->body.size(), Eq(kLargeBodySize));
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, AllowsBodyAtLimit) {
+  CurlHttpClient client(LibCurlProxy::CreateInstance(), HttpCredential(),
+                        ConfigWithLimit(kLargeBodySize));
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  ASSERT_TRUE(result.ok()) << result.status().message();
+  EXPECT_THAT(result->code, Eq(200));
+  EXPECT_THAT(result->body.size(), Eq(kLargeBodySize));
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, RejectsLargerBody) {
+  CurlHttpClient client(LibCurlProxy::CreateInstance(), HttpCredential(),
+                        ConfigWithLimit(kLargeBodySize - 1));
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  EXPECT_THAT(result.status().code(), Eq(absl::StatusCode::kResourceExhausted))
+      << result.status();
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest,
+       AllowsBodyAtLimitWhenLibcurlIgnoresLimit) {
+  CurlHttpClient client(std::make_unique<LibCurlProxyWithoutMaxFileSize>(),
+                        HttpCredential(), ConfigWithLimit(kLargeBodySize));
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  ASSERT_TRUE(result.ok()) << result.status().message();
+  EXPECT_THAT(result->body.size(), Eq(kLargeBodySize));
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest,
+       RejectsLargerBodyWhenLibcurlIgnoresLimit) {
+  CurlHttpClient client(std::make_unique<LibCurlProxyWithoutMaxFileSize>(),
+                        HttpCredential(), ConfigWithLimit(kLargeBodySize - 1));
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  EXPECT_THAT(result.status().code(), Eq(absl::StatusCode::kResourceExhausted))
+      << result.status();
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, GetIncrementalIgnoresLimit) {
+  CurlHttpClient client(LibCurlProxy::CreateInstance(), HttpCredential(),
+                        ConfigWithLimit(kLargeBodySize - 1));
+  size_t delivered_bytes = 0;
+  MockIncrementalResponseHandler mock_handler;
+  EXPECT_CALL(mock_handler, IsCancelled()).WillRepeatedly(Return(false));
+  EXPECT_CALL(mock_handler, OnResponseHeaders)
+      .WillRepeatedly(Return(absl::OkStatus()));
+  EXPECT_CALL(mock_handler, OnBodyData)
+      .WillRepeatedly([&delivered_bytes](absl::string_view part) {
+        delivered_bytes += part.size();
+        return absl::OkStatus();
+      });
+  absl::Status result = client.GetIncremental(LargeRequest(), &mock_handler);
+  EXPECT_TRUE(result.ok()) << result;
+  EXPECT_THAT(delivered_bytes, Eq(kLargeBodySize));
+}
+
+// Records the value passed for CURLOPT_MAXFILESIZE_LARGE, if any.
+class LibCurlProxyRecordingMaxFileSize : public LibCurlProxy {
+ public:
+  explicit LibCurlProxyRecordingMaxFileSize(
+      std::optional<curl_off_t>* max_file_size)
+      : max_file_size_(max_file_size) {}
+
+  using LibCurlProxy::curl_easy_setopt;
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            curl_off_t param) override {
+    if (option == CURLOPT_MAXFILESIZE_LARGE) {
+      *max_file_size_ = param;
+    }
+    return LibCurlProxy::curl_easy_setopt(curl, option, param);
+  }
+
+ private:
+  std::optional<curl_off_t>* max_file_size_;
+};
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, SetsLibcurlMaxFileSize) {
+  std::optional<curl_off_t> max_file_size;
+  CurlHttpClient client(
+      std::make_unique<LibCurlProxyRecordingMaxFileSize>(&max_file_size),
+      HttpCredential(), ConfigWithLimit(kLargeBodySize - 1));
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  EXPECT_THAT(result.status().code(), Eq(absl::StatusCode::kResourceExhausted))
+      << result.status();
+  EXPECT_THAT(max_file_size,
+              Optional(Eq(static_cast<curl_off_t>(kLargeBodySize - 1))));
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest, NoLibcurlMaxFileSizeByDefault) {
+  std::optional<curl_off_t> max_file_size;
+  CurlHttpClient client(
+      std::make_unique<LibCurlProxyRecordingMaxFileSize>(&max_file_size),
+      HttpCredential());
+  absl::StatusOr<HttpClient::HttpResponse> result = client.Get(LargeRequest());
+  ASSERT_TRUE(result.ok()) << result.status().message();
+  EXPECT_THAT(max_file_size, Eq(std::nullopt));
+}
+
+TEST_F(CurlHttpClientMaxResponseBytesTest,
+       NoLibcurlMaxFileSizeForIncrementalRequests) {
+  std::optional<curl_off_t> max_file_size;
+  CurlHttpClient client(
+      std::make_unique<LibCurlProxyRecordingMaxFileSize>(&max_file_size),
+      HttpCredential(), ConfigWithLimit(kLargeBodySize - 1));
+  MockIncrementalResponseHandler mock_handler;
+  EXPECT_CALL(mock_handler, IsCancelled()).WillRepeatedly(Return(false));
+  EXPECT_CALL(mock_handler, OnResponseHeaders)
+      .WillRepeatedly(Return(absl::OkStatus()));
+  EXPECT_CALL(mock_handler, OnBodyData)
+      .WillRepeatedly(Return(absl::OkStatus()));
+  absl::Status result = client.GetIncremental(LargeRequest(), &mock_handler);
+  EXPECT_TRUE(result.ok()) << result;
+  EXPECT_THAT(max_file_size, Eq(std::nullopt));
 }
 
 }  // namespace
