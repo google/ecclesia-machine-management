@@ -3808,6 +3808,835 @@ TEST_F(QueryPlannerTestRunner,
                                   EqualsProto(expected_chassis_ids)))));
 }
 
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionInheritsParentSubqueryIdentifier) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "HddSmart"
+    subquery {
+      subquery_id: "ChassisDrives"
+      redpath: "/Chassis[*]/Drives[Status.State!=Absent and MediaType=HDD]"
+    }
+    subquery {
+      subquery_id: "ChassisDrivesMetrics"
+      root_subquery_ids: "ChassisDrives"
+      redpath: "/Metrics"
+      inherit_parent_identifier: true
+      properties {
+        property: "Oem.Google.SmartMetrics.SmartCrcErrors"
+        name: "SmartCrcErrors"
+        type: INT64
+        collect_as: "disk-smart-attribute-crc-errors-redfish"
+      }
+      properties {
+        property: "Oem.Google.SmartMetrics.SmartStatus"
+        name: "SmartStatus"
+        type: INT64
+        collect_as: "disk-smart-status-redfish"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Name": "Stackback1",
+          "Drives": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0"},
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_1"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0",
+          "@odata.type": "#Drive.v1_9_5.Drive",
+          "Id": "SATA_0",
+          "MediaType": "HDD",
+          "Status": {"State": "Enabled"},
+          "Metrics": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics"
+          },
+          "PhysicalLocation": {
+            "PartLocationContext": "PlaceHolderAndShouldNotBeUsed",
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "sas@0"
+            },
+            "Oem": {
+              "Google": {
+                "Devpath": "/phys/PE4/IO0/MS0/DOWNLINK/sas@0"
+              }
+            }
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+          "@odata.type": "#DriveMetrics.v1_2_1.DriveMetrics",
+          "Id": "Metrics",
+          "Oem": {
+            "Google": {
+              "SmartMetrics": {
+                "SmartCrcErrors": 0,
+                "SmartStatus": 1
+              }
+            }
+          }
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_1",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_1",
+          "@odata.type": "#Drive.v1_9_5.Drive",
+          "Id": "SATA_1",
+          "MediaType": "HDD",
+          "Status": {"State": "Enabled"},
+          "Metrics": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_1/Metrics"
+          },
+          "PhysicalLocation": {
+            "PartLocationContext": "PlaceHolderAndShouldNotBeUsed",
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "sas@1"
+            },
+            "Oem": {
+              "Google": {
+                "Devpath": "/phys/PE4/IO0/MS0/DOWNLINK/sas@1"
+              }
+            }
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Drives/SATA_1/Metrics",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_1/Metrics",
+          "@odata.type": "#DriveMetrics.v1_2_1.DriveMetrics",
+          "Id": "Metrics",
+          "Oem": {
+            "Google": {
+              "SmartMetrics": {
+                "SmartCrcErrors": 7,
+                "SmartStatus": 2
+              }
+            }
+          }
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected_crc_errors = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        local_devpath: "/phys/PE4/IO0/MS0/DOWNLINK/sas@0"
+        redfish_location {
+          service_label: "sas@0"
+          part_location_context: "PlaceHolderAndShouldNotBeUsed"
+        }
+      }
+      value { int_value: 0 }
+    }
+    properties {
+      identifier {
+        local_devpath: "/phys/PE4/IO0/MS0/DOWNLINK/sas@1"
+        redfish_location {
+          service_label: "sas@1"
+          part_location_context: "PlaceHolderAndShouldNotBeUsed"
+        }
+      }
+      value { int_value: 7 }
+    }
+  )pb");
+  CollectedProperties expected_smart_status = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        local_devpath: "/phys/PE4/IO0/MS0/DOWNLINK/sas@0"
+        redfish_location {
+          service_label: "sas@0"
+          part_location_context: "PlaceHolderAndShouldNotBeUsed"
+        }
+      }
+      value { int_value: 1 }
+    }
+    properties {
+      identifier {
+        local_devpath: "/phys/PE4/IO0/MS0/DOWNLINK/sas@1"
+        redfish_location {
+          service_label: "sas@1"
+          part_location_context: "PlaceHolderAndShouldNotBeUsed"
+        }
+      }
+      value { int_value: 2 }
+    }
+  )pb");
+  EXPECT_THAT(
+      result->query_result.collected_properties(),
+      UnorderedElementsAre(
+          Pair("disk-smart-attribute-crc-errors-redfish",
+               IgnoringRepeatedFieldOrdering(EqualsProto(expected_crc_errors))),
+          Pair("disk-smart-status-redfish",
+               IgnoringRepeatedFieldOrdering(
+                   EqualsProto(expected_smart_status)))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionDoesNotInheritParentIdentifierByDefault) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "DefaultNoInherit"
+    subquery { subquery_id: "ChassisDrives" redpath: "/Chassis[*]/Drives[*]" }
+    subquery {
+      subquery_id: "ChassisDrivesMetrics"
+      root_subquery_ids: "ChassisDrives"
+      redpath: "/Metrics"
+      properties {
+        property: "SmartCrcErrors"
+        type: INT64
+        collect_as: "crc-errors"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Drives": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0",
+          "Id": "SATA_0",
+          "PhysicalLocation": {
+            "PartLocationContext": "PE4/IO0",
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "sas@0"
+            }
+          },
+          "Metrics": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics"
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+          "SmartCrcErrors": 5
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties { value { int_value: 5 } }
+  )pb");
+  EXPECT_THAT(result->query_result.collected_properties(),
+              UnorderedElementsAre(Pair("crc-errors", EqualsProto(expected))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionInheritsGrandparentSubqueryIdentifier) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "GrandparentId"
+    subquery { subquery_id: "Chassis" redpath: "/Chassis[*]" }
+    subquery {
+      subquery_id: "Drive"
+      root_subquery_ids: "Chassis"
+      redpath: "/Drives[*]"
+    }
+    subquery {
+      subquery_id: "DriveMetrics"
+      root_subquery_ids: "Drive"
+      redpath: "/Metrics"
+      inherit_parent_identifier: true
+      properties {
+        property: "SmartCrcErrors"
+        type: INT64
+        collect_as: "crc-errors"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Location": {
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "IO1"
+            },
+            "PartLocationContext": "PE4"
+          },
+          "Drives": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0",
+          "Id": "SATA_0",
+          "Metrics": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics"
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+          "SmartCrcErrors": 42
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { service_label: "IO1" part_location_context: "PE4" }
+      }
+      value { int_value: 42 }
+    }
+  )pb");
+  EXPECT_THAT(result->query_result.collected_properties(),
+              UnorderedElementsAre(Pair("crc-errors", EqualsProto(expected))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionPrefersChildIdentifierOverParent) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "ChildOverridesParent"
+    subquery { subquery_id: "Chassis" redpath: "/Chassis[*]" }
+    subquery {
+      subquery_id: "Drive"
+      root_subquery_ids: "Chassis"
+      redpath: "/Drives[*]"
+      inherit_parent_identifier: true
+      properties {
+        property: "SerialNumber"
+        type: STRING
+        collect_as: "drive-serial"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Location": {
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "IO1"
+            },
+            "PartLocationContext": "PE4"
+          },
+          "Drives": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0",
+          "Id": "SATA_0",
+          "SerialNumber": "SN0",
+          "PhysicalLocation": {
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "sas@0"
+            },
+            "PartLocationContext": "PE4/IO0"
+          }
+        })json");
+                               req->Reply();
+                             });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location {
+          service_label: "sas@0"
+          part_location_context: "PE4/IO0"
+        }
+      }
+      value { string_value: "SN0" }
+    }
+  )pb");
+  EXPECT_THAT(
+      result->query_result.collected_properties(),
+      UnorderedElementsAre(Pair("drive-serial", EqualsProto(expected))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionLeavesIdentifierUnsetWhenParentLacksId) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "MissingParentId"
+    subquery { subquery_id: "ChassisDrives" redpath: "/Chassis[*]/Drives[*]" }
+    subquery {
+      subquery_id: "ChassisDrivesMetrics"
+      root_subquery_ids: "ChassisDrives"
+      redpath: "/Metrics"
+      inherit_parent_identifier: true
+      properties {
+        property: "SmartCrcErrors"
+        type: INT64
+        collect_as: "crc-errors"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Drives": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Chassis/chassis/Drives/SATA_0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0",
+          "Id": "SATA_0",
+          "Metrics": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics"
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Drives/SATA_0/Metrics",
+          "SmartCrcErrors": 3
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties { value { int_value: 3 } }
+  )pb");
+  EXPECT_THAT(result->query_result.collected_properties(),
+              UnorderedElementsAre(Pair("crc-errors", EqualsProto(expected))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionPreservesIdentifierAcrossMultipleKeys) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "MultiCollectAs"
+    subquery {
+      subquery_id: "sensors"
+      redpath: "/Chassis[*]/Sensors[Name=CPU0]"
+      properties {
+        property: "Reading"
+        type: DOUBLE
+        collect_as: "reading_a"
+        collect_as: "reading_b"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+          "@odata.type": "#Sensor.v1_8_0.Sensor",
+          "Name": "CPU0",
+          "ReadingType": "Power",
+          "ReadingUnits": "W",
+          "Reading": 30,
+          "RelatedItem": [
+            {"@odata.id": "/redfish/v1/Systems/system/Processors/cpu0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Systems/system/Processors/cpu0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Systems/system/Processors/cpu0",
+          "Name": "cpu0",
+          "Location": {
+            "PartLocation": {
+              "ServiceLabel": "CPU0",
+              "LocationType": "Slot"
+            },
+            "PartLocationContext": "ROOT"
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors",
+          "Members": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon"}
+          ]
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { part_location_context: "ROOT" service_label: "CPU0" }
+      }
+      value { double_value: 30 }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  EXPECT_THAT(result->query_result.collected_properties(),
+              UnorderedElementsAre(Pair("reading_a", EqualsProto(expected)),
+                                   Pair("reading_b", EqualsProto(expected))));
+}
+
+TEST_F(
+    QueryPlannerTestRunner,
+    QueryPlannerPropertyCollectionPreservesIdentifiersForMultipleProperties) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "MultiCollectAsProperties"
+    subquery {
+      subquery_id: "sensors"
+      redpath: "/Chassis[*]/Sensors[Name=CPU0]"
+      properties {
+        property: "Reading"
+        type: DOUBLE
+        collect_as: "sensor_reading"
+      }
+      properties {
+        property: "ReadingType"
+        type: STRING
+        collect_as: "sensor_reading_type"
+      }
+      properties {
+        property: "ReadingUnits"
+        type: STRING
+        collect_as: "sensor_reading_units"
+      }
+      properties { property: "Name" type: STRING collect_as: "sensor_name" }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+          "@odata.type": "#Sensor.v1_8_0.Sensor",
+          "Name": "CPU0",
+          "ReadingType": "Power",
+          "ReadingUnits": "W",
+          "Reading": 30,
+          "RelatedItem": [
+            {"@odata.id": "/redfish/v1/Systems/system/Processors/cpu0"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler("/redfish/v1/Systems/system/Processors/cpu0",
+                             [&](ServerRequestInterface* req) {
+                               SetContentType(req, "application/json");
+                               req->OverwriteResponseHeader("OData-Version",
+                                                            "4.0");
+                               req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Systems/system/Processors/cpu0",
+          "Name": "cpu0",
+          "Location": {
+            "PartLocation": {
+              "ServiceLabel": "CPU0",
+              "LocationType": "Slot"
+            },
+            "PartLocationContext": "ROOT"
+          }
+        })json");
+                               req->Reply();
+                             });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors",
+          "Members": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon"}
+          ]
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected_reading = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { part_location_context: "ROOT" service_label: "CPU0" }
+      }
+      value { double_value: 30 }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  CollectedProperties expected_reading_type = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { part_location_context: "ROOT" service_label: "CPU0" }
+      }
+      value { string_value: "Power" }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  CollectedProperties expected_reading_units = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { part_location_context: "ROOT" service_label: "CPU0" }
+      }
+      value { string_value: "W" }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  CollectedProperties expected_name = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { part_location_context: "ROOT" service_label: "CPU0" }
+      }
+      value { string_value: "CPU0" }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  EXPECT_THAT(
+      result->query_result.collected_properties(),
+      UnorderedElementsAre(
+          Pair("sensor_reading", EqualsProto(expected_reading)),
+          Pair("sensor_reading_type", EqualsProto(expected_reading_type)),
+          Pair("sensor_reading_units", EqualsProto(expected_reading_units)),
+          Pair("sensor_name", EqualsProto(expected_name))));
+}
+
+TEST_F(QueryPlannerTestRunner,
+       QueryPlannerPropertyCollectionSensorInheritsParentSubqueryIdentifier) {
+  DelliciusQuery query = ParseTextProtoOrDie(R"pb(
+    query_id: "SensorParentId"
+    subquery { subquery_id: "Chassis" redpath: "/Chassis[*]" }
+    subquery {
+      subquery_id: "Sensors"
+      root_subquery_ids: "Chassis"
+      redpath: "/Sensors[Name=CPU0]"
+      inherit_parent_identifier: true
+      properties {
+        property: "Reading"
+        type: DOUBLE
+        collect_as: "sensor_reading"
+      }
+    }
+  )pb");
+
+  SetTestParams("indus_hmb_shim/mockup.shar");
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis",
+          "Id": "chassis",
+          "Location": {
+            "PartLocation": {
+              "LocationType": "Slot",
+              "ServiceLabel": "IO1"
+            },
+            "PartLocationContext": "PE4"
+          },
+          "Sensors": {
+            "@odata.id": "/redfish/v1/Chassis/chassis/Sensors"
+          }
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors", [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors",
+          "Members": [
+            {"@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon"}
+          ]
+        })json");
+        req->Reply();
+      });
+  server_->AddHttpGetHandler(
+      "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+      [&](ServerRequestInterface* req) {
+        SetContentType(req, "application/json");
+        req->OverwriteResponseHeader("OData-Version", "4.0");
+        req->WriteResponseString(R"json({
+          "@odata.id": "/redfish/v1/Chassis/chassis/Sensors/indus_cpu0_pwmon",
+          "@odata.type": "#Sensor.v1_8_0.Sensor",
+          "Name": "CPU0",
+          "ReadingType": "Power",
+          "ReadingUnits": "W",
+          "Reading": 30
+        })json");
+        req->Reply();
+      });
+
+  absl::StatusOr<QueryExecutionResult> result = PlanAndExecuteQuery(query);
+  ASSERT_TRUE(result.ok()) << result.status();
+  EXPECT_FALSE(result->query_result.has_status());
+
+  CollectedProperties expected = ParseTextProtoOrDie(R"pb(
+    properties {
+      identifier {
+        redfish_location { service_label: "IO1" part_location_context: "PE4" }
+      }
+      value { double_value: 30 }
+      sensor_identifier {
+        name: "CPU0"
+        reading_type: "Power"
+        reading_units: "W"
+      }
+    }
+  )pb");
+  EXPECT_THAT(
+      result->query_result.collected_properties(),
+      UnorderedElementsAre(Pair("sensor_reading", EqualsProto(expected))));
+}
+
 TEST_F(QueryPlannerTestRunner, QueryPlannerExecutesRedfishMetricsCorrectly) {
   DelliciusQuery query = ParseTextProtoOrDie(
       R"pb(

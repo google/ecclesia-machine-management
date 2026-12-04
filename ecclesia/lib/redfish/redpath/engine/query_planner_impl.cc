@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
@@ -581,8 +582,71 @@ absl::StatusOr<nlohmann::json> GetResponseJsonFromContext(
   return response;
 }
 
+struct ParentSubqueryResult {
+  // Borrows from `subquery_associations.subquery_id_to_root_ids`.
+  absl::string_view root_id;
+  QueryValue* result = nullptr;
+};
+
+// Finds the first parent subquery in `root_subquery_ids` that has a non-null
+// result in `subquery_id_to_subquery_result`. The returned `root_id` borrows
+// from `subquery_associations`.
+std::optional<ParentSubqueryResult> FindParentSubqueryResult(
+    absl::string_view subquery_id,
+    const SubqueryAssociations& subquery_associations
+        ABSL_ATTRIBUTE_LIFETIME_BOUND,
+    const absl::flat_hash_map<std::string, QueryValue*>&
+        subquery_id_to_subquery_result) {
+  auto root_ids_it =
+      subquery_associations.subquery_id_to_root_ids.find(subquery_id);
+  if (root_ids_it == subquery_associations.subquery_id_to_root_ids.end()) {
+    return std::nullopt;
+  }
+  for (const std::string& root_id : root_ids_it->second) {
+    auto parent_result_it = subquery_id_to_subquery_result.find(root_id);
+    if (parent_result_it == subquery_id_to_subquery_result.end() ||
+        parent_result_it->second == nullptr) {
+      continue;
+    }
+    return ParentSubqueryResult{
+        .root_id = root_id,
+        .result = parent_result_it->second,
+    };
+  }
+  return std::nullopt;
+}
+
+// Returns the identifier from the nearest ancestor subquery in the current
+// execution context along `root_subquery_ids`, or std::nullopt if none exists.
+std::optional<Identifier> GetAncestorSubqueryIdentifier(
+    absl::string_view subquery_id,
+    const SubqueryAssociations& subquery_associations,
+    const absl::flat_hash_map<std::string, QueryValue*>&
+        subquery_id_to_subquery_result) {
+  absl::flat_hash_set<absl::string_view> visited;
+  absl::string_view current_subquery_id = subquery_id;
+  while (visited.insert(current_subquery_id).second) {
+    std::optional<ParentSubqueryResult> parent =
+        FindParentSubqueryResult(current_subquery_id, subquery_associations,
+                                 subquery_id_to_subquery_result);
+    if (!parent.has_value()) {
+      return std::nullopt;
+    }
+    if (parent->result->has_subquery_value()) {
+      const auto& parent_fields = parent->result->subquery_value().fields();
+      if (auto id_it = parent_fields.find(kIdentifierTag);
+          id_it != parent_fields.end() && id_it->second.has_identifier()) {
+        return id_it->second.identifier();
+      }
+    }
+    current_subquery_id = parent->root_id;
+  }
+  return std::nullopt;
+}
+
 // Applies collect_as logic to the given normalized query result.
 void ApplyCollectAs(const DelliciusQuery::Subquery& subquery,
+                    const SubqueryAssociations& subquery_associations,
                     const RedpathNormalizerOptions& normalizer_options,
                     const QueryResultData& normalized_query_result,
                     RedfishInterface* redfish_interface,
@@ -615,6 +679,20 @@ void ApplyCollectAs(const DelliciusQuery::Subquery& subquery,
       *query_execution_context->redfish_response.redfish_object,
       redfish_interface, timeout_manager, normalizer, normalizer_options);
 
+  std::optional<Identifier> self_identifier;
+  auto id_it = normalized_query_result.fields().find(kIdentifierTag);
+  if (id_it != normalized_query_result.fields().end() &&
+      id_it->second.has_identifier()) {
+    self_identifier = id_it->second.identifier();
+  }
+
+  std::optional<Identifier> ancestor_identifier;
+  if (subquery.inherit_parent_identifier()) {
+    ancestor_identifier = GetAncestorSubqueryIdentifier(
+        subquery.subquery_id(), subquery_associations,
+        query_execution_context->subquery_id_to_subquery_result);
+  }
+
   absl::flat_hash_set<std::string> collected_properties_set;
   auto get_collected_property =
       [&](const google::protobuf::RepeatedPtrField<
@@ -639,7 +717,6 @@ void ApplyCollectAs(const DelliciusQuery::Subquery& subquery,
       if (it == normalized_query_result.fields().end()) {
         continue;
       }
-      auto id_it = normalized_query_result.fields().find(kIdentifierTag);
       for (const std::string& collect_as_key : prop.collect_as()) {
         CollectedProperty* collected_property =
             (*query_execution_context->result
@@ -647,19 +724,16 @@ void ApplyCollectAs(const DelliciusQuery::Subquery& subquery,
                 .add_properties();
         *collected_property->mutable_value() = it->second;
         if (related_item_identifier.has_value()) {
-          *collected_property->mutable_identifier() =
-              std::move(*related_item_identifier);
-        } else if (id_it != normalized_query_result.fields().end() &&
-                   id_it->second.has_identifier()) {
-          *collected_property->mutable_identifier() =
-              id_it->second.identifier();
+          *collected_property->mutable_identifier() = *related_item_identifier;
+        } else if (self_identifier.has_value()) {
+          *collected_property->mutable_identifier() = *self_identifier;
         } else if (pcie_device_identifier.has_value()) {
-          *collected_property->mutable_identifier() =
-              std::move(*pcie_device_identifier);
+          *collected_property->mutable_identifier() = *pcie_device_identifier;
+        } else if (ancestor_identifier.has_value()) {
+          *collected_property->mutable_identifier() = *ancestor_identifier;
         }
         if (sensor_identifier.has_value()) {
-          *collected_property->mutable_sensor_identifier() =
-              std::move(*sensor_identifier);
+          *collected_property->mutable_sensor_identifier() = *sensor_identifier;
         }
       }
     }
@@ -862,44 +936,32 @@ absl::Status QueryPlanner::TryNormalize(
         return absl::OkStatus();
       }
 
-      // If the subquery is a root subquery, we need to create an empty subquery
-      // result to allow child subqueries to be executed.
-      normalized_query_result = QueryResultData();
+      // If the subquery is a root subquery, keep an empty subquery result to
+      // allow child subqueries to be executed.
     }
 
-    ApplyCollectAs(find_subquery->second, normalizer_options,
-                   *normalized_query_result, redfish_interface,
+    QueryResultData normalized_query_data =
+        normalized_query_result.ok() ? std::move(*normalized_query_result)
+                                     : QueryResultData();
+
+    ApplyCollectAs(find_subquery->second, subquery_associations_,
+                   normalizer_options, normalized_query_data, redfish_interface,
                    timeout_manager_.get(), normalizer_,
                    query_execution_context);
 
     // Add an empty subquery value to allow child subqueries to be executed.
     *normalized_query_value.mutable_subquery_value() =
-        std::move(*normalized_query_result);
+        std::move(normalized_query_data);
   }
 
   // If the current subquery has one or more root subquery ids, we will find
   // the result of the root subquery so that we can nest the result of the
   // current subquery in it.
-  QueryValue* root_subquery_result = nullptr;
-  auto subquery_id_to_root_iter =
-      subquery_associations_.subquery_id_to_root_ids.find(subquery_id);
-  if (subquery_id_to_root_iter !=
-      subquery_associations_.subquery_id_to_root_ids.end()) {
-    for (const std::string& root_id : subquery_id_to_root_iter->second) {
-      auto find_parent_subquery_output =
-          query_execution_context->subquery_id_to_subquery_result.find(root_id);
-      if (find_parent_subquery_output ==
-          query_execution_context->subquery_id_to_subquery_result.end()) {
-        continue;
-      }
-      root_subquery_result = find_parent_subquery_output->second;
-      break;
-    }
-  }
-
-  if (subquery_id_to_root_iter ==
-          subquery_associations_.subquery_id_to_root_ids.end() ||
-      root_subquery_result == nullptr) {
+  std::optional<ParentSubqueryResult> parent_subquery =
+      FindParentSubqueryResult(
+          subquery_id, subquery_associations_,
+          query_execution_context->subquery_id_to_subquery_result);
+  if (!parent_subquery.has_value()) {
     // There isn't a root subquery associated with current subquery or the
     // result of root subquery is not found.
     // This is typically the case when we are normalizing results for a root
@@ -919,7 +981,7 @@ absl::Status QueryPlanner::TryNormalize(
   }
 
   auto* values_in_root_subquery_result =
-      root_subquery_result->mutable_subquery_value()->mutable_fields();
+      parent_subquery->result->mutable_subquery_value()->mutable_fields();
 
   // Add current subquery result to parent subquery result.
   auto subquery_value_iter = values_in_root_subquery_result->find(subquery_id);
