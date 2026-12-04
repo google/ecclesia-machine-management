@@ -101,6 +101,9 @@ message DelliciusQuery {
     repeated string property_set_ids = 6;
     // Limit query result size
     optional int32 max_size_in_bytes = 8;
+    // If true and this subquery has no identifier, properties collected with
+    // `collect_as` inherit the identifier from the nearest ancestor subquery.
+    bool inherit_parent_identifier = 14;
   }
   // A subquery set allows grouping subqueries to execute a common operation.
   // For example, this allows having different subqueries share a common group
