@@ -1,4 +1,7 @@
 load("@com_github_grpc_grpc//bazel:python_rules.bzl", "py_proto_library")
+
+# load("@rules_python//python:py_library.bzl", "py_library")
+# load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 
 licenses(["notice"])
