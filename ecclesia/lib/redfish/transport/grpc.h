@@ -25,6 +25,7 @@
 #include "absl/time/time.h"
 #include "ecclesia/lib/redfish/transport/interface.h"
 #include "ecclesia/lib/time/clock.h"
+#include "grpcpp/channel.h"
 #include "grpcpp/security/credentials.h"
 
 namespace ecclesia {
@@ -44,6 +45,16 @@ struct GrpcTransportParams {
 absl::StatusOr<std::unique_ptr<RedfishTransport>> CreateGrpcRedfishTransport(
     absl::string_view endpoint, const GrpcTransportParams& params,
     const std::shared_ptr<grpc::ChannelCredentials>& creds);
+
+// Creates a transport over `channel`, for callers that need to control how the
+// channel is created, such as its arguments or the address it dials.
+// `endpoint` is not dialed. It only names the server in each request, in the
+// same formats as the overload above, e.g. "dns:///bmc.example.com:443".
+// If `params.wait_for_connected_timeout` is set, waits for `channel` to become
+// connected before returning.
+absl::StatusOr<std::unique_ptr<RedfishTransport>> CreateGrpcRedfishTransport(
+    std::shared_ptr<grpc::Channel> channel, absl::string_view endpoint,
+    const GrpcTransportParams& params);
 
 }  // namespace ecclesia
 

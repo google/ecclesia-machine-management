@@ -550,6 +550,16 @@ absl::StatusOr<std::unique_ptr<RedfishTransport>> CreateGrpcRedfishTransport(
   args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, 20 * 1000 /*20 sec*/);
   args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 0);
   auto channel = grpc::CreateCustomChannel(std::string(endpoint), creds, args);
+  return CreateGrpcRedfishTransport(std::move(channel), endpoint, params);
+}
+
+absl::StatusOr<std::unique_ptr<RedfishTransport>> CreateGrpcRedfishTransport(
+    std::shared_ptr<grpc::Channel> channel, absl::string_view endpoint,
+    const GrpcTransportParams& params) {
+  if (channel == nullptr) {
+    return absl::InvalidArgumentError("channel must not be null");
+  }
+  ECCLESIA_RETURN_IF_ERROR(ValidateEndpoint(endpoint));
 
   std::optional<absl::Duration> timeout = params.wait_for_connected_timeout;
   if (timeout.has_value()) {
@@ -561,7 +571,8 @@ absl::StatusOr<std::unique_ptr<RedfishTransport>> CreateGrpcRedfishTransport(
                        absl::FormatDuration(*timeout)));
     }
   }
-  return std::make_unique<GrpcRedfishTransport>(endpoint, params, channel);
+  return std::make_unique<GrpcRedfishTransport>(endpoint, params,
+                                                std::move(channel));
 }
 
 }  // namespace ecclesia

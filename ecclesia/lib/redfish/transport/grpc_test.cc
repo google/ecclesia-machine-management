@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 
 #include "google/protobuf/struct.pb.h"
@@ -41,6 +42,8 @@
 #include "ecclesia/lib/redfish/utils.h"
 #include "ecclesia/lib/testing/status.h"
 #include "ecclesia/lib/time/clock_fake.h"
+#include "grpcpp/channel.h"
+#include "grpcpp/create_channel.h"
 #include "grpcpp/server_context.h"
 #include "grpcpp/support/status.h"
 #include "single_include/nlohmann/json.hpp"
@@ -90,6 +93,96 @@ TEST(GrpcRedfishTransport, Get) {
   ASSERT_TRUE(std::holds_alternative<nlohmann::json>(res_get->body));
   EXPECT_THAT(std::get<nlohmann::json>(res_get->body), Eq(expected));
   EXPECT_THAT(res_get->code, Eq(200));
+}
+
+TEST(GrpcRedfishTransport, GetOverChannelCreatedByCaller) {
+  GrpcDynamicMockupServer mockup_server("barebones_session_auth/mockup.shar",
+                                        "localhost", 0);
+  mockup_server.AddHttpGetHandler(
+      "/redfish/v1/caller_channel_test",
+      [](grpc::ServerContext* context, const ::redfish::v1::Request* request,
+         Response* response) {
+        EXPECT_THAT(request->headers(),
+                    Contains(Pair("Host", "bmc.example.com")));
+        response->set_code(200);
+        return grpc::Status::OK;
+      });
+  StaticBufferBasedTlsOptions options;
+  options.SetToInsecure();
+  std::optional<int> port = mockup_server.Port();
+  ASSERT_TRUE(port.has_value());
+  std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
+      absl::StrCat("localhost:", *port), options.GetChannelCredentials());
+
+  absl::StatusOr<std::unique_ptr<RedfishTransport>> transport =
+      CreateGrpcRedfishTransport(std::move(channel),
+                                 "dns:///bmc.example.com:443", {});
+
+  ASSERT_TRUE(transport.ok()) << transport.status();
+  absl::StatusOr<RedfishTransport::Result> res_get =
+      (*transport)->Get("/redfish/v1/caller_channel_test");
+  ASSERT_TRUE(res_get.ok()) << res_get.status();
+  EXPECT_THAT(res_get->code, Eq(200));
+}
+
+TEST(GrpcRedfishTransport, RejectsNullChannel) {
+  absl::StatusOr<std::unique_ptr<RedfishTransport>> transport =
+      CreateGrpcRedfishTransport(std::shared_ptr<grpc::Channel>(),
+                                 "localhost:80", {});
+
+  EXPECT_THAT(transport.status().code(),
+              Eq(absl::StatusCode::kInvalidArgument));
+}
+
+TEST(GrpcRedfishTransport, RejectsInvalidEndpointForCallerChannel) {
+  StaticBufferBasedTlsOptions options;
+  options.SetToInsecure();
+  std::shared_ptr<grpc::Channel> channel =
+      grpc::CreateChannel("localhost:80", options.GetChannelCredentials());
+
+  absl::StatusOr<std::unique_ptr<RedfishTransport>> transport =
+      CreateGrpcRedfishTransport(std::move(channel), "missing_port", {});
+
+  EXPECT_THAT(transport.status().code(),
+              Eq(absl::StatusCode::kInvalidArgument));
+}
+
+TEST(GrpcRedfishTransport, WaitsForCallerChannelToConnect) {
+  GrpcDynamicMockupServer mockup_server("barebones_session_auth/mockup.shar",
+                                        "localhost", 0);
+  StaticBufferBasedTlsOptions options;
+  options.SetToInsecure();
+  std::optional<int> port = mockup_server.Port();
+  ASSERT_TRUE(port.has_value());
+  std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
+      absl::StrCat("localhost:", *port), options.GetChannelCredentials());
+  GrpcTransportParams params;
+  params.wait_for_connected_timeout = absl::Seconds(10);
+
+  absl::StatusOr<std::unique_ptr<RedfishTransport>> transport =
+      CreateGrpcRedfishTransport(channel, "dns:///bmc.example.com:443", params);
+
+  ASSERT_TRUE(transport.ok()) << transport.status();
+  EXPECT_EQ(channel->GetState(/*try_to_connect=*/false), GRPC_CHANNEL_READY);
+}
+
+TEST(GrpcRedfishTransport, TimesOutWaitingForUnreachableCallerChannel) {
+  StaticBufferBasedTlsOptions options;
+  options.SetToInsecure();
+  int port = ecclesia::FindUnusedPortOrDie();
+  std::shared_ptr<grpc::Channel> channel = grpc::CreateChannel(
+      absl::StrCat("localhost:", port), options.GetChannelCredentials());
+  FakeClock clock(absl::UnixEpoch());
+  GrpcTransportParams params;
+  params.clock = &clock;
+  params.wait_for_connected_timeout = absl::Milliseconds(10);
+
+  absl::StatusOr<std::unique_ptr<RedfishTransport>> transport =
+      CreateGrpcRedfishTransport(std::move(channel),
+                                 "dns:///bmc.example.com:443", params);
+
+  EXPECT_THAT(transport.status().code(),
+              Eq(absl::StatusCode::kDeadlineExceeded));
 }
 
 TEST(GrpcRedfishTransport, GetWithTimeout) {
