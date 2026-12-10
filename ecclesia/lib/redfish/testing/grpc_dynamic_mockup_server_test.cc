@@ -151,16 +151,6 @@ TEST_F(GrpcRedfishMockUpServerTest, TestCustomGet) {
 TEST_F(GrpcRedfishMockUpServerTest, TestCustomPost) {
   const ::redfish::v1::Request kRequest = ParseTextProtoOrDie(R"pb(
     url: "/redfish/v1/MyResource"
-    json {
-      fields {
-        key: "num"
-        value: { number_value: 1 }
-      }
-      fields {
-        key: "str"
-        value: { string_value: "hi" }
-      }
-    }
     json_str: "{\n    \"num\": 1,\n    \"str\": \"hi\"\n  }"
     headers { key: "Host" value: "localhost" }
   )pb");
@@ -196,16 +186,6 @@ TEST_F(GrpcRedfishMockUpServerTest, TestCustomPost) {
 TEST_F(GrpcRedfishMockUpServerTest, TestCustomPatch) {
   const ::redfish::v1::Request kRequest = ParseTextProtoOrDie(R"pb(
     url: "/redfish/v1/MyResource"
-    json {
-      fields {
-        key: "num"
-        value: { number_value: 1 }
-      }
-      fields {
-        key: "str"
-        value: { string_value: "hi" }
-      }
-    }
     json_str: "{\n    \"num\": 1,\n    \"str\": \"hi\"\n  }"
     headers { key: "Host" value: "localhost" }
   )pb");
@@ -245,16 +225,6 @@ TEST_F(GrpcRedfishMockUpServerTest, TestCustomPut) {
 
   const ::redfish::v1::Request kRequest = ParseTextProtoOrDie(R"pb(
     url: "/redfish/v1/MyResource"
-    json {
-      fields {
-        key: "num"
-        value: { number_value: 1 }
-      }
-      fields {
-        key: "str"
-        value: { string_value: "hi" }
-      }
-    }
     json_str: "{\n    \"num\": 1,\n    \"str\": \"hi\"\n  }"
     headers { key: "Host" value: "localhost" }
   )pb");

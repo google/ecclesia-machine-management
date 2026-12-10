@@ -61,7 +61,6 @@
 #include "grpcpp/support/status.h"
 #include "grpcpp/support/string_ref.h"
 #include "single_include/nlohmann/json.hpp"
-#include "google/protobuf/util/json_util.h"
 
 namespace ecclesia {
 namespace {
@@ -108,17 +107,6 @@ absl::StatusOr<RedfishTransport::Result> DoRpc(absl::string_view path,
       *request.mutable_octet_stream() = *body.json_str;
     } else {
       *request.mutable_json_str() = *body.json_str;
-      ::google::protobuf::Struct request_body;
-      if (auto status = google::protobuf::util::JsonStringToMessage(
-              std::string(*body.json_str), &request_body,
-              google::protobuf::util::JsonParseOptions());
-          !status.ok()) {
-        // We don't want to fail the request if the JSON string cannot be parsed
-        // to a protobuf Struct as it can be an opaque binary blob.
-        LOG(WARNING) << "Failed to parse JSON string to message: " << status;
-      }
-
-      *request.mutable_json() = request_body;
     }
   }
   ::redfish::v1::Response response;

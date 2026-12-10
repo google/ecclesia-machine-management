@@ -625,6 +625,8 @@ TEST(GrpcRedfishTransport, PostOctetStream) {
         response->set_code(202);
         response->mutable_headers()->insert({"OData-Version", "4.0"});
         EXPECT_EQ(request->octet_stream(), "test_data");
+        EXPECT_FALSE(request->has_json());
+        EXPECT_TRUE(request->json_str().empty());
         return grpc::Status::OK;
       });
 
@@ -637,6 +639,45 @@ TEST(GrpcRedfishTransport, PostOctetStream) {
   EXPECT_THAT(std::get<nlohmann::json>(result->body), Eq(response_body));
   EXPECT_THAT(result->code, Eq(202));
   EXPECT_THAT(result->headers, Contains(Pair("OData-Version", "4.0")));
+}
+
+TEST(GrpcRedfishTransport, JsonRequestsPopulateJsonStrOnly) {
+  GrpcDynamicMockupServer mockup_server("barebones_session_auth/mockup.shar",
+                                        "localhost", 0);
+  StaticBufferBasedTlsOptions options;
+  options.SetToInsecure();
+  auto port = mockup_server.Port();
+  ASSERT_TRUE(port.has_value());
+  auto transport = CreateGrpcRedfishTransport(
+      absl::StrCat("localhost:", *port), {}, options.GetChannelCredentials());
+  ASSERT_TRUE(transport.ok()) << transport.status();
+
+  constexpr absl::string_view kPayload = R"json({"Key": "Value"})json";
+  auto verify_handler = [kPayload](grpc::ServerContext* context,
+                                   const ::redfish::v1::Request* request,
+                                   Response* response) {
+    EXPECT_EQ(request->json_str(), kPayload);
+    EXPECT_FALSE(request->has_json());
+    EXPECT_FALSE(request->has_octet_stream());
+    response->set_code(200);
+    return grpc::Status::OK;
+  };
+
+  mockup_server.AddHttpPostHandler("/redfish/v1/TestResource", verify_handler);
+  mockup_server.AddHttpPatchHandler("/redfish/v1/TestResource", verify_handler);
+  mockup_server.AddHttpPutHandler("/redfish/v1/TestResource", verify_handler);
+
+  auto post_res = (*transport)->Post("/redfish/v1/TestResource", kPayload);
+  ASSERT_TRUE(post_res.ok()) << post_res.status();
+  EXPECT_THAT(post_res->code, Eq(200));
+
+  auto patch_res = (*transport)->Patch("/redfish/v1/TestResource", kPayload);
+  ASSERT_TRUE(patch_res.ok()) << patch_res.status();
+  EXPECT_THAT(patch_res->code, Eq(200));
+
+  auto put_res = (*transport)->Put("/redfish/v1/TestResource", kPayload);
+  ASSERT_TRUE(put_res.ok()) << put_res.status();
+  EXPECT_THAT(put_res->code, Eq(200));
 }
 
 }  // namespace
