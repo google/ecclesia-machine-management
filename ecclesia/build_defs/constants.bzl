@@ -155,6 +155,7 @@ def constant_lib(
         visibility = visibility,
         srcs_version = "PY2AND3",
         tags = ["py3-compatible"],
+        type_checking = False,
     )
 
     # Define a filegroup with all of the *_library rules. This is primarily
