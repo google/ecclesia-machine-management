@@ -127,6 +127,7 @@ enum class ResourceEntity : int {
   kGoogleManagedObjectStoreMetrics,
   kGoogleMetis,
   kGoogleMetisCollection,
+  kGoogleMetisReset,
   kGoogleMinValveConfig,
   kGoogleNvmeFeature,
   kGoogleNvmeFeatureCollection,
