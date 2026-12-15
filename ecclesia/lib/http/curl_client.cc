@@ -59,8 +59,12 @@ constexpr auto kSupportedProtocols = CURLPROTO_HTTP | CURLPROTO_HTTPS;
 // SetCurlOpts is an overloaded helper function for setting curl options from
 // the different credential configs supported.
 void SetCurlOpts(LibCurl* libcurl, CURL* curl, const HttpCredential& creds) {
-  libcurl->curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, false);
-  libcurl->curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, false);
+  bool verify = !creds.insecure_skip_verify();
+  libcurl->curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify);
+  // For CURLOPT_SSL_VERIFYHOST, 2L checks that the certificate matches the
+  // host and 0L disables the check.
+  libcurl->curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST,
+                            static_cast<uint64_t>(verify ? 2L : 0L));
   if (!creds.username().empty() && !creds.password().empty()) {
     libcurl->curl_easy_setopt(
         curl, CURLOPT_USERPWD,

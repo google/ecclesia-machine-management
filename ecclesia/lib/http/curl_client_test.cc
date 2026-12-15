@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gmock/gmock.h"
@@ -55,6 +56,60 @@ using testing::IsEmpty;
 using testing::Not;
 using testing::Optional;
 using testing::Return;
+using testing::VariantWith;
+
+// Records the options passed to curl_easy_setopt and skips the transfer, so
+// tests can check the options CurlHttpClient sets without any network I/O.
+class RecordingLibCurl : public LibCurlProxy {
+ public:
+  using Value = std::variant<bool, uint32_t, uint64_t, curl_off_t, std::string>;
+
+  using LibCurlProxy::curl_easy_setopt;
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            bool param) override {
+    return Record(curl, option, param);
+  }
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            uint32_t param) override {
+    return Record(curl, option, param);
+  }
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            uint64_t param) override {
+    return Record(curl, option, param);
+  }
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            curl_off_t param) override {
+    return Record(curl, option, param);
+  }
+  CURLcode curl_easy_setopt(CURL* curl, CURLoption option,
+                            const std::string& param) override {
+    return Record(curl, option, param);
+  }
+
+  CURLcode curl_easy_perform(CURL* curl) override {
+    return CURLE_COULDNT_CONNECT;
+  }
+
+  // Returns the last value set for `option`, if any.
+  std::optional<Value> LastValue(CURLoption option) const {
+    std::optional<Value> last;
+    for (const auto& [recorded_option, value] : calls_) {
+      if (recorded_option == option) {
+        last = value;
+      }
+    }
+    return last;
+  }
+
+ private:
+  template <typename T>
+  CURLcode Record(CURL* curl, CURLoption option, const T& param) {
+    calls_.emplace_back(option, param);
+    return LibCurlProxy::curl_easy_setopt(curl, option, param);
+  }
+
+  std::vector<std::pair<CURLoption, Value>> calls_;
+};
 
 HttpCredential GetSimpleCredential() {
   auto cred = HttpCredential();
@@ -1034,5 +1089,36 @@ TEST_F(CurlHttpClientMaxResponseBytesTest,
   EXPECT_THAT(max_file_size, Eq(std::nullopt));
 }
 
+TEST(CurlHttpClientTlsTest, VerifiesPeerAndHostByDefault) {
+  auto libcurl = std::make_unique<RecordingLibCurl>();
+  RecordingLibCurl* libcurl_ptr = libcurl.get();
+  CurlHttpClient client(std::move(libcurl), HttpCredential());
+
+  auto req = std::make_unique<HttpClient::HttpRequest>();
+  req->uri = "https://example.com/redfish/v1";
+  EXPECT_FALSE(client.Get(std::move(req)).ok());
+
+  EXPECT_THAT(libcurl_ptr->LastValue(CURLOPT_SSL_VERIFYPEER),
+              Optional(VariantWith<bool>(true)));
+  EXPECT_THAT(libcurl_ptr->LastValue(CURLOPT_SSL_VERIFYHOST),
+              Optional(VariantWith<uint64_t>(2)));
+}
+
+TEST(CurlHttpClientTlsTest, InsecureSkipVerifyDisablesVerification) {
+  auto libcurl = std::make_unique<RecordingLibCurl>();
+  RecordingLibCurl* libcurl_ptr = libcurl.get();
+  HttpCredential creds;
+  creds.set_insecure_skip_verify(true);
+  CurlHttpClient client(std::move(libcurl), std::move(creds));
+
+  auto req = std::make_unique<HttpClient::HttpRequest>();
+  req->uri = "https://example.com/redfish/v1";
+  EXPECT_FALSE(client.Get(std::move(req)).ok());
+
+  EXPECT_THAT(libcurl_ptr->LastValue(CURLOPT_SSL_VERIFYPEER),
+              Optional(VariantWith<bool>(false)));
+  EXPECT_THAT(libcurl_ptr->LastValue(CURLOPT_SSL_VERIFYHOST),
+              Optional(VariantWith<uint64_t>(0)));
+}
 }  // namespace
 }  // namespace ecclesia
