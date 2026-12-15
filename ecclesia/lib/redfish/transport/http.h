@@ -58,6 +58,12 @@ inline HttpHeaderCondition DefaultHttpHeaderConditionForJson() {
 // Before issuing an HTTP request, HttpRedfishTransport strips any "#fragment"
 // suffix and validates the request target, returning INVALID_ARGUMENT without
 // contacting the endpoint if validation fails.
+//
+// If the HttpClient fails to send a request, the returned error says where it
+// was sent: the endpoint for a network transport, or the socket path for a
+// unix domain socket. Credentials must be passed to the HttpClient instead of
+// being put in the endpoint; an endpoint that contains '@' is shown as
+// "<redacted>".
 class HttpRedfishTransport : public RedfishTransport {
  public:
   // Creates an HttpRedfishTransport using a network endpoint.
@@ -150,8 +156,15 @@ class HttpRedfishTransport : public RedfishTransport {
       const UdsTarget& target, absl::string_view path, absl::string_view data)
       ABSL_SHARED_LOCKS_REQUIRED(mutex_);
 
+  // Describes where requests are sent, for error messages.
+  static std::string DescribeTarget(const TcpTarget& target);
+  static std::string DescribeTarget(const UdsTarget& target);
+
   absl::Mutex mutex_;
   std::unique_ptr<HttpClient> client_ ABSL_GUARDED_BY(mutex_);
+  // Appended to errors from `client_`. It is set in the constructor and never
+  // changes, so reading it needs no lock.
+  const std::string target_description_;
   std::variant<TcpTarget, UdsTarget> target_ ABSL_GUARDED_BY(mutex_);
 
   // Session auth parameters.
