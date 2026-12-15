@@ -31,7 +31,6 @@
 #include "absl/meta/type_traits.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/cord.h"
 #include "absl/strings/escaping.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
@@ -137,50 +136,30 @@ absl::StatusOr<absl::string_view> ExtractOriginRequestTarget(
   return request_target;
 }
 
-// Returns `status` with `target` appended to its message, keeping its code and
-// payloads.
-absl::Status AppendTarget(const absl::Status& status,
-                          absl::string_view target) {
-  std::string message = status.message().empty()
-                            ? absl::StrCat("(", target, ")")
-                            : absl::StrCat(status.message(), " (", target, ")");
-  absl::Status annotated(status.code(), message);
-  status.ForEachPayload(
-      [&annotated](absl::string_view type_url, const absl::Cord& payload) {
-        annotated.SetPayload(type_url, payload);
-      });
-  return annotated;
-}
-
 // Generic helper function for all REST operations.
 // If `request` failed validation, returns its error status without invoking
-// `rest_func`. Otherwise invokes `rest_func` and converts the response. If
-// `rest_func` fails, `target_description` is appended to its error.
+// `rest_func`. Otherwise invokes `rest_func` and converts the response.
 template <typename RestOp>
 absl::StatusOr<RedfishTransport::Result> RestHelper(
     absl::StatusOr<std::unique_ptr<HttpClient::HttpRequest>> request,
-    RestOp rest_func, absl::string_view target_description,
-    const HttpHeaderCondition& header_for_json) {
+    RestOp rest_func, const HttpHeaderCondition& header_for_json) {
   ECCLESIA_ASSIGN_OR_RETURN(
       std::unique_ptr<HttpClient::HttpRequest> http_request,
       std::move(request));
-  absl::StatusOr<HttpClient::HttpResponse> resp =
-      rest_func(std::move(http_request));
-  if (!resp.ok()) {
-    return AppendTarget(resp.status(), target_description);
-  }
+  ECCLESIA_ASSIGN_OR_RETURN(HttpClient::HttpResponse resp,
+                            rest_func(std::move(http_request)));
   RedfishTransport::Result result;
-  result.code = resp->code;
-  result.headers = std::move(resp->headers);
+  result.code = resp.code;
+  result.headers = std::move(resp.headers);
   // Determine whether to represent the body as JSON or bytes based on the
   // conditions of headers. If there are any headers meeting the specific
   // condition, set the body as JSON. Otherwise, set the body as the bytes.
   auto header_iter = result.headers.find(header_for_json.header_key);
   if (header_iter != result.headers.end() &&
       header_for_json.matched_values.contains(header_iter->second)) {
-    result.body = resp->GetBodyJson();
+    result.body = resp.GetBodyJson();
   } else {
-    result.body = GetBytesFromString(resp->body);
+    result.body = GetBytesFromString(resp.body);
   }
 
   return result;
@@ -324,26 +303,11 @@ HttpRedfishTransport::MakeRequest(const UdsTarget& target,
   return request;
 }
 
-std::string HttpRedfishTransport::DescribeTarget(const TcpTarget& target) {
-  // Hostnames cannot contain '@', so an endpoint with one holds credentials
-  // that were put there by mistake. Keep them out of error messages.
-  if (absl::StrContains(target.endpoint, '@')) {
-    return "endpoint: <redacted>";
-  }
-  return absl::StrCat("endpoint: ", target.endpoint);
-}
-
-std::string HttpRedfishTransport::DescribeTarget(const UdsTarget& target) {
-  return absl::StrCat("unix socket: ", target.path);
-}
-
 HttpRedfishTransport::HttpRedfishTransport(
     std::unique_ptr<HttpClient> client,
     std::variant<TcpTarget, UdsTarget> target,
     HttpHeaderCondition header_for_json)
     : client_(std::move(client)),
-      target_description_(
-          std::visit([](const auto& t) { return DescribeTarget(t); }, target)),
       target_(std::move(target)),
       header_for_json_payload_(std::move(header_for_json)) {}
 
@@ -387,7 +351,7 @@ absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::LockedGet(
                                    mutex_) { return MakeRequest(t, path, ""); },
                                target_),
                     absl::bind_front(&HttpClient::Get, client_.get()),
-                    target_description_, header_for_json_payload_);
+                    header_for_json_payload_);
 }
 
 absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::Post(
@@ -402,7 +366,7 @@ absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::LockedPost(
       std::visit([&](const auto& t) ABSL_SHARED_LOCKS_REQUIRED(
                      mutex_) { return MakeRequest(t, path, data); },
                  target_),
-      absl::bind_front(&HttpClient::Post, client_.get()), target_description_,
+      absl::bind_front(&HttpClient::Post, client_.get()),
       header_for_json_payload_);
 }
 
@@ -418,7 +382,7 @@ absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::LockedPatch(
       std::visit([&](const auto& t) ABSL_SHARED_LOCKS_REQUIRED(
                      mutex_) { return MakeRequest(t, path, data); },
                  target_),
-      absl::bind_front(&HttpClient::Patch, client_.get()), target_description_,
+      absl::bind_front(&HttpClient::Patch, client_.get()),
       header_for_json_payload_);
 }
 
@@ -434,7 +398,7 @@ absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::LockedDelete(
       std::visit([&](const auto& t) ABSL_SHARED_LOCKS_REQUIRED(
                      mutex_) { return MakeRequest(t, path, data); },
                  target_),
-      absl::bind_front(&HttpClient::Delete, client_.get()), target_description_,
+      absl::bind_front(&HttpClient::Delete, client_.get()),
       header_for_json_payload_);
 }
 
@@ -450,7 +414,7 @@ absl::StatusOr<RedfishTransport::Result> HttpRedfishTransport::LockedPut(
       std::visit([this, path, data](const auto& t) ABSL_SHARED_LOCKS_REQUIRED(
                      mutex_) { return MakeRequest(t, path, data); },
                  target_),
-      absl::bind_front(&HttpClient::Put, client_.get()), target_description_,
+      absl::bind_front(&HttpClient::Put, client_.get()),
       header_for_json_payload_);
 }
 

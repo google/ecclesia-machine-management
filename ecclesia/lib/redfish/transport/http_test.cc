@@ -27,7 +27,6 @@
 #include "gtest/gtest.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -46,15 +45,10 @@
 namespace ecclesia {
 namespace {
 
-using ::testing::AllOf;
 using ::testing::Contains;
-using ::testing::EndsWith;
 using ::testing::Eq;
 using ::testing::Gt;
-using ::testing::Optional;
 using ::testing::Pair;
-using ::testing::Return;
-using ::testing::StartsWith;
 
 class HttpRedfishTransportTest : public ::testing::Test {
  protected:
@@ -1102,113 +1096,6 @@ TEST(HttpRedfishTransportUdsTest, ValidatesPathsOnUdsTransport) {
       "/redfish/v1/Chassis/1/Assembly#/Members/PCIe Device rack1/0");
   ASSERT_TRUE(fragment_result.ok()) << fragment_result.status().message();
   EXPECT_THAT(fragment_result->code, Eq(200));
-}
-
-TEST(HttpRedfishTransportUdsTest, ClientErrorsIncludeSocket) {
-  auto mock_client = std::make_unique<MockHttpClient>();
-  EXPECT_CALL(*mock_client, Get)
-      .WillOnce(Return(
-          absl::UnavailableError("cURL failure: Could not connect to server")));
-  std::unique_ptr<HttpRedfishTransport> uds_transport =
-      HttpRedfishTransport::MakeUds(std::move(mock_client), "/tmp/test.socket");
-
-  absl::StatusOr<RedfishTransport::Result> result =
-      uds_transport->Get("/redfish/v1");
-  EXPECT_THAT(result, IsStatusUnavailable());
-  EXPECT_THAT(result.status().message(),
-              Eq("cURL failure: Could not connect to server "
-                 "(unix socket: /tmp/test.socket)"));
-}
-
-TEST(HttpRedfishTransportUdsTest, ConnectFailureIncludesSocket) {
-  std::string socket =
-      absl::StrCat(GetTestTempUdsDirectory(), "/missing.socket");
-  std::unique_ptr<HttpRedfishTransport> uds_transport =
-      HttpRedfishTransport::MakeUds(
-          std::make_unique<CurlHttpClient>(LibCurlProxy::CreateInstance(),
-                                           HttpCredential()),
-          socket);
-
-  absl::StatusOr<RedfishTransport::Result> result =
-      uds_transport->Get("/redfish/v1/Systems");
-  EXPECT_THAT(result, IsStatusInternal());
-  // The libcurl part of the message differs between libcurl versions.
-  EXPECT_THAT(result.status().message(),
-              AllOf(StartsWith("cURL failure: "),
-                    EndsWith(absl::StrCat(" (unix socket: ", socket, ")"))));
-}
-
-TEST(HttpRedfishTransportErrorTest, ClientErrorsIncludeEndpointOnAllMethods) {
-  const absl::Status error =
-      absl::UnavailableError("cURL failure: Could not connect to server");
-  auto mock_client = std::make_unique<MockHttpClient>();
-  EXPECT_CALL(*mock_client, Get).WillOnce(Return(error));
-  EXPECT_CALL(*mock_client, Post).WillOnce(Return(error));
-  EXPECT_CALL(*mock_client, Patch).WillOnce(Return(error));
-  EXPECT_CALL(*mock_client, Delete).WillOnce(Return(error));
-  EXPECT_CALL(*mock_client, Put).WillOnce(Return(error));
-  std::unique_ptr<HttpRedfishTransport> transport =
-      HttpRedfishTransport::MakeNetwork(std::move(mock_client),
-                                        "http://[2001:db8::1]:8000");
-
-  // Only the endpoint is added, not the request path.
-  constexpr absl::string_view kPath = "/redfish/v1/Systems?$top=1";
-  constexpr absl::string_view kExpected =
-      "cURL failure: Could not connect to server "
-      "(endpoint: http://[2001:db8::1]:8000)";
-  auto expect_error =
-      [&](const absl::StatusOr<RedfishTransport::Result>& result) {
-        EXPECT_THAT(result, IsStatusUnavailable());
-        EXPECT_THAT(result.status().message(), Eq(kExpected));
-      };
-  expect_error(transport->Get(kPath));
-  expect_error(transport->Post(kPath, "{}"));
-  expect_error(transport->Patch(kPath, "{}"));
-  expect_error(transport->Delete(kPath, ""));
-  expect_error(transport->Put(kPath, "{}"));
-}
-
-TEST(HttpRedfishTransportErrorTest, RedactsEndpointWithUserinfo) {
-  auto mock_client = std::make_unique<MockHttpClient>();
-  EXPECT_CALL(*mock_client, Get)
-      .WillOnce(Return(absl::InternalError("cURL failure: Login denied")));
-  std::unique_ptr<HttpRedfishTransport> transport =
-      HttpRedfishTransport::MakeNetwork(std::move(mock_client),
-                                        "http://user:secret@bmc.example.com");
-
-  absl::Status status = transport->Get("/redfish/v1").status();
-  EXPECT_THAT(status, IsStatusInternal());
-  EXPECT_THAT(status.message(),
-              Eq("cURL failure: Login denied (endpoint: <redacted>)"));
-}
-
-TEST(HttpRedfishTransportErrorTest, EmptyClientErrorGetsOnlyEndpoint) {
-  auto mock_client = std::make_unique<MockHttpClient>();
-  EXPECT_CALL(*mock_client, Get).WillOnce(Return(absl::CancelledError()));
-  std::unique_ptr<HttpRedfishTransport> transport =
-      HttpRedfishTransport::MakeNetwork(std::move(mock_client),
-                                        "http://bmc.example.com");
-
-  absl::Status status = transport->Get("/redfish/v1").status();
-  EXPECT_THAT(status, IsStatusCancelled());
-  EXPECT_THAT(status.message(), Eq("(endpoint: http://bmc.example.com)"));
-}
-
-TEST(HttpRedfishTransportErrorTest, KeepsCodeAndPayloadOfClientErrors) {
-  absl::Status error = absl::DeadlineExceededError("Operation timed out");
-  error.SetPayload("type.example.com/detail", absl::Cord("detail"));
-  auto mock_client = std::make_unique<MockHttpClient>();
-  EXPECT_CALL(*mock_client, Get).WillOnce(Return(error));
-  std::unique_ptr<HttpRedfishTransport> transport =
-      HttpRedfishTransport::MakeNetwork(std::move(mock_client),
-                                        "bmc.example.com:443");
-
-  absl::Status status = transport->Get("/redfish/v1").status();
-  EXPECT_THAT(status, IsStatusDeadlineExceeded());
-  EXPECT_THAT(status.message(),
-              Eq("Operation timed out (endpoint: bmc.example.com:443)"));
-  EXPECT_THAT(status.GetPayload("type.example.com/detail"),
-              Optional(Eq(absl::Cord("detail"))));
 }
 
 TEST_F(HttpRedfishTransportTest,
