@@ -206,6 +206,7 @@ enum class ResourceEntity : int {
   kNetworkInterfaceCollection,
   kNetworkPort,
   kNetworkPortCollection,
+  kNvidiaDOTBackupDataCollection,
   kNvidiaDebugToken,
   kNvidiaDebugTokenService,
   kNvidiaErrorInjection,

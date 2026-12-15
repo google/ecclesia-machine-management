@@ -212,6 +212,7 @@ constexpr std::array<absl::string_view,
         "NetworkInterfaceCollection",
         "NetworkPort",
         "NetworkPortCollection",
+        "NvidiaDOTBackupDataCollection",
         "NvidiaDebugToken",
         "NvidiaDebugTokenService",
         "NvidiaErrorInjection",
@@ -338,7 +339,7 @@ constexpr std::array<absl::string_view,
         "ZoneCollection",
         // go/keep-sorted end
         "Undefined",
-    };
+};
 
 constexpr std::array<absl::string_view, 7> kOperationNames = {
     "DELETE", "GET", "HEAD", "PATCH", "POST", "PUT", "Undefined"};
