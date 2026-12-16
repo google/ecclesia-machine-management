@@ -148,6 +148,8 @@ enum class ResourceEntity : int {
   kGoogleTPUReset,
   kGoogleVoltageRegulator,
   kGoogleVoltageRegulatorCollection,
+  kGoogleVrConfig,
+  kGoogleVrConfigCollection,
   kGooglegRPCStatistics,
   kGraphicsController,
   kGraphicsControllerCollection,
