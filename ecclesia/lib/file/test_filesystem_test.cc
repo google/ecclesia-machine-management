@@ -62,6 +62,27 @@ TEST(FindTestDataDependencyPath, MatchesGetTestDataDependencyPath) {
                   GetTestDataDependencyPath("lib/file/test_filesystem.h")));
 }
 
+TEST(FindTestRunfilesPath, JoinsThePathToTheRunfilesRoot) {
+  const char* srcdir = std::getenv("TEST_SRCDIR");
+  ASSERT_NE(srcdir, nullptr);
+
+  EXPECT_THAT(FindTestRunfilesPath("workspace/package/file"),
+              IsOkAndHolds(JoinFilePaths(srcdir, "workspace/package/file")));
+}
+
+TEST(FindTestRunfilesPath, RejectsRelativeRunfiles) {
+  const char* srcdir_env = std::getenv("TEST_SRCDIR");
+  ASSERT_NE(srcdir_env, nullptr);
+  const std::string srcdir = srcdir_env;
+  absl::Cleanup restore_srcdir = [&srcdir] {
+    setenv("TEST_SRCDIR", srcdir.c_str(), /*overwrite=*/1);
+  };
+  ASSERT_EQ(setenv("TEST_SRCDIR", "relative/runfiles", /*overwrite=*/1), 0);
+
+  EXPECT_THAT(FindTestRunfilesPath("workspace/package/file"),
+              IsStatusFailedPrecondition());
+}
+
 TEST(FindTestDataDependencyPath, ReturnsNotFoundWithoutRunfiles) {
   const char* srcdir_env = std::getenv("TEST_SRCDIR");
   ASSERT_NE(srcdir_env, nullptr);
@@ -81,6 +102,8 @@ TEST(FindTestDataDependencyPath, ReturnsNotFoundWithoutRunfiles) {
 #endif
 
   EXPECT_THAT(FindTestDataDependencyPath("lib/file/test_filesystem.h"),
+              IsStatusNotFound());
+  EXPECT_THAT(FindTestRunfilesPath("workspace/package/file"),
               IsStatusNotFound());
 }
 

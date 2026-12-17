@@ -64,9 +64,11 @@ class TestingMockupServer {
   //   ...
   // )
   //
-  // Then, provide the name of the mockup .shar file. Currently only mockups
-  // defined in redfish_mockups are supported.For example:
+  // Then, provide the name of the mockup .shar file, for a mockup defined in
+  // redfish_mockups. For example:
   //   mockup_sar = "indus_hmb_cn_mockup.shar"
+  // For a mockup defined elsewhere, provide the absolute path of its .shar
+  // file, e.g. from FindTestRunfilesPath().
   explicit TestingMockupServer(absl::string_view mockup_shar);
 
   // A mockup file preparer is supposed to prepare a directory containing the

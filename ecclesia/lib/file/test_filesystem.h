@@ -39,6 +39,12 @@ std::string GetTestDataDependencyPath(absl::string_view path);
 // crashing when the binary has no runfiles. Doesn't check that the path exists.
 absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path);
 
+// Like FindTestDataDependencyPath, but the given path is relative to the root
+// of the binary's runfiles, so it starts with the name of the workspace, and
+// the result is an absolute path. Returns a FailedPreconditionError when the
+// runfiles are not at an absolute path.
+absl::StatusOr<std::string> FindTestRunfilesPath(absl::string_view path);
+
 // Find a path in the test temporary directory. Also provided as a 0-arg version
 // that simply returns the test temporary directory itself.
 std::string GetTestTempdirPath();

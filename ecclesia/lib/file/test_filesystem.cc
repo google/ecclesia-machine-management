@@ -33,6 +33,7 @@
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -120,10 +121,12 @@ std::string GetTestDataDependencyPath(absl::string_view path) {
   return *std::move(data_path);
 }
 
-absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path) {
+namespace {
+
+absl::StatusOr<std::string> FindRunfilesPath(absl::string_view path) {
   char* srcdir = std::getenv("TEST_SRCDIR");
   if (srcdir) {
-    return JoinFilePaths(srcdir, kEcclesiaRoot, path);
+    return JoinFilePaths(srcdir, path);
   }
 #if defined(__GLIBC__)
   // Check for runfiles in the directory of the binary itself
@@ -134,7 +137,7 @@ absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path) {
         absl::StrCat(program_invocation_name, ".runfiles");
     struct stat st;
     if (stat(runfiles_srcdir.c_str(), &st) == 0) {
-      return JoinFilePaths(runfiles_srcdir, kEcclesiaRoot, path);
+      return JoinFilePaths(runfiles_srcdir, path);
     }
   }
   return absl::NotFoundError(
@@ -144,6 +147,23 @@ absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path) {
   return absl::NotFoundError(
       "TEST_SRCDIR environment variable was not defined");
 #endif
+}
+
+}  // namespace
+
+absl::StatusOr<std::string> FindTestDataDependencyPath(absl::string_view path) {
+  return FindRunfilesPath(JoinFilePaths(kEcclesiaRoot, path));
+}
+
+absl::StatusOr<std::string> FindTestRunfilesPath(absl::string_view path) {
+  absl::StatusOr<std::string> runfiles_path = FindRunfilesPath(path);
+
+  if (runfiles_path.ok() && !absl::StartsWith(*runfiles_path, "/")) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("The runfiles of the binary are not at an absolute path: ",
+                     *runfiles_path));
+  }
+  return runfiles_path;
 }
 
 std::string GetTestTempdirPath() {
