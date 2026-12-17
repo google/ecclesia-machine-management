@@ -39,6 +39,7 @@
 #include "ecclesia/lib/redfish/redpath/definitions/query_engine/query_spec.h"
 #include "ecclesia/lib/redfish/redpath/definitions/query_result/query_result.h"
 #include "ecclesia/lib/redfish/redpath/definitions/query_router/query_router_spec.pb.h"
+#include "ecclesia/lib/redfish/redpath/engine/normalizer.h"
 #include "ecclesia/lib/redfish/testing/fake_redfish_server.h"
 #include "ecclesia/lib/redfish/transport/cache.h"
 #include "ecclesia/lib/redfish/transport/interface.h"
@@ -69,6 +70,8 @@ class FakeQueryEngine : public QueryEngineIntf {
     std::unique_ptr<IdAssigner> id_assigner;
     Streaming streaming = Streaming::kDisable;
     FailOnFirstError fail_on_first_error = FailOnFirstError::kDisable;
+    // Additional normalizers for the result of each query, keyed by query id.
+    RedpathNormalizer::QueryIdToNormalizerMap id_to_normalizers;
   };
 
   static absl::StatusOr<std::unique_ptr<FakeQueryEngine>> Create(
@@ -153,7 +156,8 @@ class FakeQueryEngine : public QueryEngineIntf {
              .entity_tag = params.entity_tag.value_or(""),
              .stable_id_type = stable_id_type,
              .features = std::move(features)},
-            std::move(params.id_assigner)));
+            std::move(params.id_assigner),
+            std::move(params.id_to_normalizers)));
     query_engine_ = std::move(query_engine);
     return absl::OkStatus();
   }

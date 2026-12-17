@@ -937,6 +937,48 @@ TEST(QueryEngineTest, QueryEngineWithAdditionalNormalizers) {
                      std::move(intent_output_sensor));
 }
 
+// Adds a "Normalized" field to the result of a query.
+class FieldAddingNormalizer : public RedpathNormalizer::ImplInterface {
+ public:
+  absl::Status Normalize(const RedfishObject& redfish_object,
+                         const DelliciusQuery::Subquery& subquery,
+                         QueryResultData& data_set,
+                         const RedpathNormalizerOptions& options) override {
+    return absl::OkStatus();
+  }
+
+  absl::Status Normalize(const DelliciusQuery& query, QueryResult& query_result,
+                         const RedpathNormalizerOptions& options) override {
+    (*query_result.mutable_data()->mutable_fields())["Normalized"]
+        .set_bool_value(true);
+    return absl::OkStatus();
+  }
+};
+
+TEST(QueryEngineTest, FakeQueryEngineRunsTheNormalizersOfAQuery) {
+  ECCLESIA_ASSIGN_OR_FAIL(
+      QuerySpec query_spec,
+      QuerySpec::FromQueryContext({.query_files = kDelliciusQueries}));
+  auto normalizer = std::make_unique<RedpathNormalizer>();
+  normalizer->AddRedpathNormalizer(std::make_unique<FieldAddingNormalizer>());
+  FakeQueryEngine::Params params;
+  params.id_to_normalizers.emplace("SensorCollector", std::move(normalizer));
+
+  ECCLESIA_ASSIGN_OR_FAIL(
+      std::unique_ptr<FakeQueryEngine> query_engine,
+      FakeQueryEngine::Create(std::move(query_spec), kIndusMockup,
+                              std::move(params)));
+  QueryIdToResult response_entries =
+      query_engine->ExecuteRedpathQuery({"SensorCollector"});
+
+  EXPECT_TRUE(response_entries.results()
+                  .at("SensorCollector")
+                  .data()
+                  .fields()
+                  .at("Normalized")
+                  .bool_value());
+}
+
 TEST(QueryEngineTest, QueryEngineWithIdAssigner) {
   FakeRedfishServer server(kIndusMockup);
   FakeClock clock{clock_time};
