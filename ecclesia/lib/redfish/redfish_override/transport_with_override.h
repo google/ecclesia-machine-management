@@ -40,10 +40,8 @@ namespace ecclesia {
 // Returns the policy by reading file on the machine directly.
 absl::StatusOr<OverridePolicy> TryGetOverridePolicy(
     absl::string_view policy_file_path);
-// Returns the policy by BMC's hostname, port(optional) and a
-// Chennel credential for gRPC. If this function fails to find an override
-// policy, it'll return an empty policy with some warning log as no policy
-// should not be a blocker.
+// Returns the policy from a BMC via gRPC using `hostname`, optional `port`,
+// and `creds`. Preserves the gRPC status code on RPC failure.
 // The `port` argument can be set as std::nullopt if it's not required.
 // Otherwise, the target address will be "{hostname}:{port}."
 absl::StatusOr<OverridePolicy> TryGetOverridePolicy(
@@ -64,10 +62,7 @@ class RedfishTransportWithOverride : public RedfishTransport {
       absl::AnyInvocable<absl::StatusOr<OverridePolicy>()> override_policy_cb)
       : redfish_transport_(std::move(redfish_transport)),
         override_policy_cb_(std::move(override_policy_cb)) {
-    absl::StatusOr<OverridePolicy> override_policy = override_policy_cb_();
-    if (!override_policy.ok()) return;
-
-    SetOverridePolicyOnce(*std::move(override_policy));
+    TryInitializeOverridePolicy();
   }
   RedfishTransportWithOverride(
       std::unique_ptr<RedfishTransport> redfish_transport,
@@ -129,6 +124,13 @@ class RedfishTransportWithOverride : public RedfishTransport {
   // If we do not have an override, try to fetch it fresh before calling Get.
   absl::StatusOr<RedfishTransport::Result> TryApplyingOverride(
       RedfishTransport::Result result);
+
+  // Fetches the override policy via `override_policy_cb_` and initializes it
+  // once. Caches an empty policy when the source returns NOT_FOUND or
+  // UNIMPLEMENTED so future GETs stay lock-free without re-fetching.
+  // Returns true if the override policy is initialized (including when an empty
+  // policy was cached), or false on other errors so callers can retry later.
+  bool TryInitializeOverridePolicy();
 
   // Set override policy and precompile the regexes.
   // This function is thread-safe, using a `call_once` to ensure the override

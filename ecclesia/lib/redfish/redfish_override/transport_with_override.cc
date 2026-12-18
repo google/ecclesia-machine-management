@@ -42,6 +42,7 @@
 #include "ecclesia/lib/redfish/transport/grpc.h"
 #include "ecclesia/lib/redfish/transport/interface.h"
 #include "ecclesia/lib/redfish/transport/struct_proto_conversion.h"
+#include "ecclesia/lib/status/rpc.h"
 #include "grpc/grpc_security_constants.h"
 #include "grpcpp/client_context.h"
 #include "grpcpp/create_channel.h"
@@ -420,7 +421,10 @@ absl::StatusOr<OverridePolicy> TryGetOverridePolicy(
 
   auto status = client->GetOverridePolicy(&context, request, &response);
   if (!status.ok()) {
-    return absl::InternalError(
+    // Preserve the gRPC status code so callers can distinguish a BMC without an
+    // override policy (NOT_FOUND or UNIMPLEMENTED) from transient failures.
+    return absl::Status(
+        AsAbslStatus(status).code(),
         absl::StrCat("GetOverridePolicy failed: ", status.error_message()));
   }
   bool result = google::protobuf::TextFormat::ParseFromString(response.policy(), &policy);
@@ -467,14 +471,12 @@ RedfishTransportWithOverride::TryApplyingOverride(
 
   // If the override policy has not been initialized, try to fetch it fresh.
   if (!override_context_initialized_.HasBeenNotified()) {
-    absl::StatusOr<OverridePolicy> override_policy = override_policy_cb_();
-    if (!override_policy.ok()) {
+    if (!TryInitializeOverridePolicy()) {
       LOG_EVERY_N(WARNING, 20)
           << "Unexpectedly unable to retrieve Redfish Override. "
              "Returning unedited Redfish response.";
       return get_result;
     }
-    SetOverridePolicyOnce(*std::move(override_policy));
   }
 
   // If the override context is valid, use it. Otherwise, use a default
@@ -494,6 +496,11 @@ RedfishTransportWithOverride::TryApplyingOverride(
     current_re2_and_content = override_context_->re2_and_content;
   }
 
+  if (current_policy.override_content_map_uri().empty() &&
+      current_re2_and_content.empty()) {
+    return get_result;
+  }
+
   absl::flat_hash_set<nlohmann::json*> visited_json;
   absl::Status status =
       ResultExpandUpdateHelper(current_policy, current_re2_and_content, &json,
@@ -503,6 +510,22 @@ RedfishTransportWithOverride::TryApplyingOverride(
   }
 
   return get_result;
+}
+
+bool RedfishTransportWithOverride::TryInitializeOverridePolicy() {
+  absl::StatusOr<OverridePolicy> override_policy = override_policy_cb_();
+  if (override_policy.ok()) {
+    SetOverridePolicyOnce(*std::move(override_policy));
+    return true;
+  }
+  if (absl::IsNotFound(override_policy.status()) ||
+      absl::IsUnimplemented(override_policy.status())) {
+    LOG(INFO) << "No Redfish override policy available ("
+              << override_policy.status() << "); caching empty policy.";
+    SetOverridePolicyOnce(OverridePolicy::default_instance());
+    return true;
+  }
+  return false;
 }
 
 void RedfishTransportWithOverride::SetOverridePolicyOnce(

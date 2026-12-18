@@ -23,11 +23,16 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/base/thread_annotations.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "ecclesia/lib/file/test_filesystem.h"
 #include "ecclesia/lib/protobuf/parse.h"
+#include "ecclesia/lib/redfish/proto/redfish_v1.grpc.pb.h"
+#include "ecclesia/lib/redfish/proto/redfish_v1.pb.h"
+#include "ecclesia/lib/redfish/proto/redfish_v1_grpc_include.h"
 #include "ecclesia/lib/redfish/redfish_override/rf_override.pb.h"
 #include "ecclesia/lib/redfish/testing/grpc_dynamic_mockup_server.h"
 #include "ecclesia/lib/redfish/transport/grpc_tls_options.h"
@@ -35,13 +40,22 @@
 #include "ecclesia/lib/redfish/transport/mocked_interface.h"
 #include "ecclesia/lib/testing/proto.h"
 #include "ecclesia/lib/testing/status.h"
+#include "grpc/grpc_security_constants.h"
+#include "grpcpp/security/credentials.h"
+#include "grpcpp/security/server_credentials.h"
+#include "grpcpp/server.h"
+#include "grpcpp/server_builder.h"
+#include "grpcpp/server_context.h"
+#include "grpcpp/support/status.h"
 #include "single_include/nlohmann/json.hpp"
 
 namespace ecclesia {
 namespace {
 
 using ::testing::Eq;
+using ::testing::Field;
 using ::testing::Return;
+using ::testing::VariantWith;
 
 class RedfishOverrideTest : public ::testing::Test {
  protected:
@@ -1008,6 +1022,97 @@ TEST_F(RedfishOverrideTest, GetSucceedsWithOverrideAfterInitialFetchFails) {
   EXPECT_THAT(std::get<nlohmann::json>(res_get2->body), Eq(expected_get));
   EXPECT_THAT(res_get2->code, Eq(200));
 }
+
+TEST_F(RedfishOverrideTest, NotFoundCachesEmptyPolicy) {
+  int count = 0;
+  auto rf_override = std::make_unique<RedfishTransportWithOverride>(
+      std::move(transport_), [&count]() -> absl::StatusOr<OverridePolicy> {
+        ++count;
+        return absl::NotFoundError("no policy");
+      });
+  EXPECT_THAT(count, Eq(1));
+
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_THAT(rf_override->Get("/expected/result/1"),
+                IsOkAndHolds(
+                    Field(&RedfishTransport::Result::body,
+                          VariantWith<nlohmann::json>(Eq(expected_result1_)))));
+  }
+  EXPECT_THAT(count, Eq(1));
+}
+
+TEST_F(RedfishOverrideTest,
+       UnimplementedAfterTransientFailureCachesEmptyPolicy) {
+  int count = 0;
+  auto rf_override = std::make_unique<RedfishTransportWithOverride>(
+      std::move(transport_), [&count]() -> absl::StatusOr<OverridePolicy> {
+        if (++count == 1) return absl::UnavailableError("BMC starting");
+        return absl::UnimplementedError("no override service");
+      });
+  EXPECT_THAT(count, Eq(1));
+
+  // First GET retries after the transient constructor failure and caches an
+  // empty policy upon receiving UNIMPLEMENTED.
+  EXPECT_THAT(rf_override->Get("/expected/result/1"), IsOk());
+  EXPECT_THAT(count, Eq(2));
+
+  // Subsequent GETs do not invoke the callback again.
+  EXPECT_THAT(rf_override->Get("/expected/result/1"), IsOk());
+  EXPECT_THAT(rf_override->Get("/expected/result/1"), IsOk());
+  EXPECT_THAT(count, Eq(2));
+}
+
+TEST(TryGetOverridePolicyTest, PreservesGrpcErrorCode) {
+  class ErrorOverrideService final : public GrpcRedfishV1::Service {
+   public:
+    void set_status(grpc::Status status) {
+      absl::MutexLock lock(mu_);
+      status_ = std::move(status);
+    }
+
+    grpc::Status GetOverridePolicy(
+        grpc::ServerContext* /*context*/,
+        const redfish::v1::GetOverridePolicyRequest* /*request*/,
+        redfish::v1::GetOverridePolicyResponse* /*response*/) override {
+      absl::MutexLock lock(mu_);
+      return status_;
+    }
+
+   private:
+    absl::Mutex mu_;
+    grpc::Status status_ ABSL_GUARDED_BY(mu_){grpc::StatusCode::NOT_FOUND,
+                                              "policy not found"};
+  };
+
+  ErrorOverrideService service;
+  grpc::ServerBuilder builder;
+  int port = 0;
+  builder.AddListeningPort(
+      "localhost:0", grpc::experimental::LocalServerCredentials(LOCAL_TCP),
+      &port);
+  builder.RegisterService(&service);
+  std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
+  ASSERT_NE(server, nullptr);
+  ASSERT_GT(port, 0);
+
+  std::shared_ptr<grpc::ChannelCredentials> creds =
+      grpc::experimental::LocalCredentials(LOCAL_TCP);
+  EXPECT_THAT(TryGetOverridePolicy("localhost", port, creds),
+              IsStatusNotFound());
+
+  service.set_status(
+      grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "not implemented"));
+  EXPECT_THAT(TryGetOverridePolicy("localhost", port, creds),
+              IsStatusUnimplemented());
+
+  service.set_status(
+      grpc::Status(grpc::StatusCode::UNAVAILABLE, "temporarily unavailable"));
+  EXPECT_THAT(TryGetOverridePolicy("localhost", port, creds),
+              IsStatusUnavailable());
+
+  server->Shutdown();
+}
+
 TEST_F(RedfishOverrideTest, GetReplaceValueUsingExpand) {
   OverridePolicy policy = ParseTextProtoOrDie(R"pb(
     override_content_map_uri: {
