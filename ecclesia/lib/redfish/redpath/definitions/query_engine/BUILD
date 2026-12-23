@@ -50,7 +50,6 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":query_spec_cc_proto",
-        "//ecclesia/lib/apifs",
         "//ecclesia/lib/file:cc_embed_interface",
         "//ecclesia/lib/redfish/dellicius/engine:query_rules_cc_proto",
         "//ecclesia/lib/redfish/dellicius/query:query_cc_proto",
@@ -110,9 +109,7 @@ cc_test(
     srcs = ["query_spec_test.cc"],
     deps = [
         ":query_spec",
-        "//ecclesia/lib/apifs",
         "//ecclesia/lib/file:cc_embed_interface",
-        "//ecclesia/lib/file:test_filesystem",
         "//ecclesia/lib/protobuf:parse",
         "//ecclesia/lib/status:test_macros",
         "//ecclesia/lib/testing:proto",

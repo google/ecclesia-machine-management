@@ -61,13 +61,6 @@ struct QuerySpec {
   static absl::StatusOr<QuerySpec> FromQueryContext(
       const QueryContext& query_context);
 
-  // Utility function to read query and rule files and convert them to a
-  // resolved QuerySpec.
-  static absl::StatusOr<QuerySpec> FromQueryFiles(
-      absl::Span<const std::string> query_files,
-      absl::Span<const std::string> query_rules,
-      const Clock* clock = Clock::RealClock());
-
   // Adds a query spec to the QuerySpec.
   // Returns an error if the query spec already exists or if the query spec is
   // invalid.
