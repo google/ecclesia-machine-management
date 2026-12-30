@@ -150,6 +150,7 @@ enum class ResourceEntity : int {
   kGoogleRawEeproms,
   kGoogleRawEepromsCollection,
   kGoogleTPUReset,
+  kGoogleThermalControlMetrics,
   kGoogleVoltageRegulator,
   kGoogleVoltageRegulatorCollection,
   kGoogleVrConfig,
