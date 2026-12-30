@@ -28,9 +28,8 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_replace.h"
-#include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "ecclesia/lib/status/macros.h"
 #include "single_include/nlohmann/json.hpp"
 #include "re2/re2.h"
@@ -75,25 +74,33 @@ std::vector<absl::string_view> SplitExprByDelimiterWithEscape(
   std::vector<absl::string_view> split_expressions;
   expression = absl::StripAsciiWhitespace(expression);
   if (expression.empty()) return split_expressions;
+  if (delimiter.empty() || absl::StrContains(delimiter, escape_character)) {
+    split_expressions.push_back(expression);
+    return split_expressions;
+  }
+
+  // If the expression starts with the delimiter, skip it. Note if delimiter is
+  // ' ' and is first character then it would have been stripped already by
+  // StripAsciiWhitespace().
+  absl::ConsumePrefix(&expression, delimiter);
 
   size_t start_of_expr = 0;
   size_t next_separator_at = expression.find(delimiter, 0);
 
-  // If first character itself is the delimiter, skip it. Note if delimiter is
-  // ' ' and is first character then it would have been stripped already by
-  // StripAsciiWhitespace().
-  if (next_separator_at == 0) {
-    next_separator_at = expression.find(delimiter, next_separator_at + 1);
-    ++start_of_expr;
-  }
-
-  while (next_separator_at != std::string::npos) {
-    if (expression[next_separator_at - 1] != escape_character) {
+  while (next_separator_at != absl::string_view::npos) {
+    size_t num_escapes = 0;
+    for (size_t pos = next_separator_at;
+         pos > start_of_expr && expression[pos - 1] == escape_character;
+         --pos) {
+      ++num_escapes;
+    }
+    if (num_escapes % 2 == 0) {
       split_expressions.push_back(
           expression.substr(start_of_expr, next_separator_at - start_of_expr));
-      start_of_expr = next_separator_at + 1;
+      start_of_expr = next_separator_at + delimiter.size();
     }
-    next_separator_at = expression.find(delimiter, next_separator_at + 1);
+    next_separator_at =
+        expression.find(delimiter, next_separator_at + delimiter.size());
   }
   split_expressions.push_back(expression.substr(start_of_expr));
   return split_expressions;

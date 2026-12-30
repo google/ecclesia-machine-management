@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
@@ -30,6 +31,8 @@
 namespace ecclesia {
 
 namespace {
+
+using ::testing::ElementsAre;
 
 TEST(PathUtilTest, CheckNodeNameSplitsAsExpected) {
   // Nested nodes
@@ -232,6 +235,54 @@ TEST(PathUtilTest, SplitExprWithAllWhitespacesEscaped) {
       SplitExprByDelimiterWithEscape("PCI\\ Error\\", " ", '\\');
   std::vector<absl::string_view> expected_nodes = {"PCI\\ Error\\"};
   EXPECT_EQ(result, expected_nodes);
+}
+
+TEST(PathUtilTest, SplitExprWithEmptyDelimiter) {
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("abc", "", '\\'),
+              ElementsAre("abc"));
+}
+
+TEST(PathUtilTest, SplitExprWithMultiCharDelimiter) {
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("foo::bar::baz", "::", '\\'),
+              ElementsAre("foo", "bar", "baz"));
+  // Leading multi-character delimiter and escaped multi-character delimiter.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("::foo\\::bar::baz", "::", '\\'),
+              ElementsAre("foo\\::bar", "baz"));
+  // Consecutive multi-character delimiters.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("foo::::bar", "::", '\\'),
+              ElementsAre("foo", "", "bar"));
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("::::foo", "::", '\\'),
+              ElementsAre("", "foo"));
+}
+
+TEST(PathUtilTest, SplitExprWithEscapedEscapeCharacter) {
+  // Even number of escape characters before delimiter: delimiter is unescaped.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("foo\\\\ bar", " ", '\\'),
+              ElementsAre("foo\\\\", "bar"));
+  // Odd number of escape characters before delimiter: delimiter is escaped.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("foo\\\\\\ bar", " ", '\\'),
+              ElementsAre("foo\\\\\\ bar"));
+  // Escaped escape character before multi-character delimiter.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("foo\\\\::bar", "::", '\\'),
+              ElementsAre("foo\\\\", "bar"));
+}
+
+TEST(PathUtilTest, SplitExprWithLeadingEscapeCharacters) {
+  // Even number of leading escape characters at index 0: delimiter is
+  // unescaped.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("\\\\ bar", " ", '\\'),
+              ElementsAre("\\\\", "bar"));
+  // Odd number of leading escape characters at index 0: delimiter is escaped.
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("\\ bar", " ", '\\'),
+              ElementsAre("\\ bar"));
+}
+
+TEST(PathUtilTest, SplitExprWithDelimiterContainingEscapeCharacter) {
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("x\\a\\a\\y", "a\\", '\\'),
+              ElementsAre("x\\a\\a\\y"));
+  EXPECT_THAT(SplitExprByDelimiterWithEscape("  foo\\bar  ", "\\", '\\'),
+              ElementsAre("foo\\bar"));
+  EXPECT_TRUE(SplitExprByDelimiterWithEscape("   ", "a\\", '\\').empty());
 }
 
 }  // namespace

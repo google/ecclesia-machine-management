@@ -28,6 +28,9 @@ namespace ecclesia {
 
 // Splits a given expression by given delimiter.
 // A delimiter is skipped when escaped using given escape_character.
+// If `delimiter` is empty or contains `escape_character`, returns the
+// whitespace-stripped expression as a single element (or an empty vector if the
+// expression is empty/whitespace).
 // Example:
 //   expression = "Hello\\ world test"
 //   SplitExprByDelimiterWithEscape(expression, " ", '\\')
